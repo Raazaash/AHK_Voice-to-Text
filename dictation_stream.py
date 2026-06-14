@@ -49,11 +49,6 @@ def listen_interruptible(recognizer, source, stop_flag, timeout=None, phrase_tim
             phrase_started = True
             break
 
-        if recognizer.dynamic_energy_threshold:
-            damping = recognizer.dynamic_energy_adjustment_damping ** seconds_per_buffer
-            target_energy = energy * recognizer.dynamic_energy_ratio
-            recognizer.energy_threshold = recognizer.energy_threshold * damping + target_energy * (1 - damping)
-
     if os.path.exists(stop_flag) or not phrase_started:
         return None
 
@@ -84,11 +79,6 @@ def listen_interruptible(recognizer, source, stop_flag, timeout=None, phrase_tim
         if pause_count > pause_buffer_count:
             break
 
-        if recognizer.dynamic_energy_threshold:
-            damping = recognizer.dynamic_energy_adjustment_damping ** seconds_per_buffer
-            target_energy = energy * recognizer.dynamic_energy_ratio
-            recognizer.energy_threshold = recognizer.energy_threshold * damping + target_energy * (1 - damping)
-
     stopped_by_flag = os.path.exists(stop_flag)
     if not stopped_by_flag:
         for _ in range(pause_count - non_speaking_buffer_count):
@@ -108,7 +98,6 @@ def main():
     parser.add_argument("--lang",             default="fa-IR")
     parser.add_argument("--pause-threshold",  type=float, default=2.0)
     parser.add_argument("--energy-threshold", type=float, default=300)
-    parser.add_argument("--dynamic-energy",   action="store_true", default=True)
     parser.add_argument("--buffer",           type=float, default=0.8)
     parser.add_argument("--timeout",          type=float, default=None)
     parser.add_argument("--phrase-limit",     type=float, default=30.0)
@@ -119,7 +108,7 @@ def main():
     recognizer.non_speaking_duration    = args.buffer
     recognizer.phrase_threshold         = 0.2
     recognizer.energy_threshold         = args.energy_threshold
-    recognizer.dynamic_energy_threshold = args.dynamic_energy
+    recognizer.dynamic_energy_threshold = False
 
     try:
         with sr.Microphone() as source:

@@ -11,8 +11,12 @@ global TimeoutSec     := IniRead(CfgFile, "General", "Timeout",        "8")
 global PhraseLimit    := IniRead(CfgFile, "General", "PhraseLimit",    "30")
 global PauseThreshold := IniRead(CfgFile, "General", "PauseThreshold", "2.0")
 global EnergyLevel    := IniRead(CfgFile, "General", "EnergyLevel",    "300")
-global DynamicEnergy  := IniRead(CfgFile, "General", "DynamicEnergy",  "1")
 global BufferSec      := IniRead(CfgFile, "General", "Buffer",         "0.8")
+global ExcludeChrome  := IniRead(CfgFile, "General", "ExcludeChrome",  "1")
+global ExcludeEdge    := IniRead(CfgFile, "General", "ExcludeEdge",    "0")
+global ExcludeFirefox := IniRead(CfgFile, "General", "ExcludeFirefox", "0")
+global ExcludeBrave   := IniRead(CfgFile, "General", "ExcludeBrave",   "0")
+global ExcludeOpera   := IniRead(CfgFile, "General", "ExcludeOpera",   "0")
 global SettingsWin    := ""
 global HoverActive    := false
 global HoverLast      := ""
@@ -34,6 +38,8 @@ global LangCodes := ["fa-IR",    "en-US",    "ar-SA",   "tr-TR",
                      "de-DE",    "fr-FR",    "es-ES",   "ru-RU",
                      "ja-JP",    "zh-CN",    "ko-KR",   "hi-IN"]
 
+
+
 ; ══════════════════════════════════════════════════════════════════
 ;  Tray icon & menu
 ; ══════════════════════════════════════════════════════════════════
@@ -53,6 +59,7 @@ A_TrayMenu.ClickCount := 1        ; single left-click opens Settings
 ; ══════════════════════════════════════════════════════════════════
 ;  Hotkey:  Alt + Q
 ; ══════════════════════════════════════════════════════════════════
+#HotIf StreamActive || ShouldEnableHotkey()
 !q:: {
     Send("{Blind}{vkE8}")   ; suppress Windows Alt-menu
     if StreamActive
@@ -60,12 +67,13 @@ A_TrayMenu.ClickCount := 1        ; single left-click opens Settings
     else
         StartStreaming()
 }
+#HotIf
 
 
 StartStreaming() {
     global StreamActive, StreamPID, StreamLinesDone, StreamStartTime
     global StreamHwnd, StreamCtrl, StreamOutFile, StreamStopFile
-    global Lang, PauseThreshold, EnergyLevel, DynamicEnergy, BufferSec
+    global Lang, PauseThreshold, EnergyLevel, BufferSec
     global TimeoutSec, PhraseLimit
 
     ; Remember focused window and control
@@ -82,7 +90,6 @@ StartStreaming() {
     StreamStartTime := A_TickCount
 
     ; Launch Python streaming process
-    dynFlag := (DynamicEnergy = "1") ? " --dynamic-energy" : ""
     Run(
         'pythonw "' A_ScriptDir '\dictation_stream.py"'
         . ' --output "'        StreamOutFile  '"'
@@ -92,8 +99,7 @@ StartStreaming() {
         . ' --energy-threshold ' EnergyLevel
         . ' --buffer '           BufferSec
         . ' --timeout '          TimeoutSec
-        . ' --phrase-limit '     PhraseLimit
-        . dynFlag,
+        . ' --phrase-limit '     PhraseLimit,
         A_ScriptDir, "Hide", &StreamPID)
 
     StreamActive := true
@@ -255,16 +261,17 @@ OpenSettings(*) {
     g.Add("Text", "xm w416 +Wrap", "کمتر = حساس‌تر. مقادیر نویز محیط را فیلتر می‌کند (پیشنهاد با دکمه تست).")
     g.SetFont("s10 cDefault")
 
-    ; ── Dynamic energy toggle ──
-    chk := g.Add("CheckBox", "y+12 w416 vDynChk", "تنظیم خودکار حساسیت میکروفون")
-    chk.Value := (DynamicEnergy = "1") ? 1 : 0
-    g.SetFont("s8 c666666")
-    g.Add("Text", "w416 +Wrap", "سازگاری هوشمند آستانه انرژی با تغییرات ناگهانی صدای محیط.")
-    g.SetFont("s10 cDefault")
+    ; ── Browser exclusions ──
+    g.Add("GroupBox", "y+12 w416 h60", "غیرفعال کردن میانبر (Alt + Q) در مرورگرهای:")
+    g.Add("CheckBox", "xp+15 yp+22 w65 vExcludeChromeChk", "Chrome").Value := (ExcludeChrome = "1") ? 1 : 0
+    g.Add("CheckBox", "x+5 w60 vExcludeEdgeChk", "Edge").Value := (ExcludeEdge = "1") ? 1 : 0
+    g.Add("CheckBox", "x+5 w70 vExcludeFirefoxChk", "Firefox").Value := (ExcludeFirefox = "1") ? 1 : 0
+    g.Add("CheckBox", "x+5 w60 vExcludeBraveChk", "Brave").Value := (ExcludeBrave = "1") ? 1 : 0
+    g.Add("CheckBox", "x+5 w60 vExcludeOperaChk", "Opera").Value := (ExcludeOpera = "1") ? 1 : 0
 
     ; ── Hotkey reminder ──
     g.SetFont("s8 italic cGray")
-    g.Add("Text", "y+15 w416 Center", "Alt + Q  برای دیکته")
+    g.Add("Text", "xm y+20 w416 Center", "Alt + Q  برای دیکته")
     g.SetFont("s10 norm", "Segoe UI")
 
     ; ── Save button ──
@@ -327,8 +334,7 @@ HoverCheck(*) {
         "PauseEdit",   "میزان مکث و سکوت شما (به ثانیه) که برنامه آن را به عنوان پایان جمله تلقی می‌کند.`nپس از این مکث، جمله بلافاصله تایپ می‌شود.`n- مقادیر کمتر (مثلا ۱.۰): درج سریع‌تر متن.`n- مقادیر بیشتر (مثلا ۲.۰): فرصت بیشتر برای مکث‌های طبیعی حین صحبت.`nپیشنهاد: ۱.۵ تا ۲.۵ ثانیه.",
         "BufferEdit",  "میزان صوتی (به ثانیه) که از قبل و بعد از شروع گفتار در حافظه نگه داشته می‌شود.`nاین قابلیت از قطع شدن حروف یا کلمات اول (مثل «ب» یا «پ») و کلمات پایانی جملات پیشگیری می‌کند.`nاگر ابتدا یا انتهای جملاتتان ناقص تایپ می‌شود، این مقدار را افزایش دهید.`nپیشنهاد: ۰.۵ تا ۱.۰ ثانیه.",
         "EnergyEdit",  "حداقل آستانه انرژی صدا برای شروع ضبط گفتار.`nصداهای ضعیف‌تر از این مقدار به عنوان نویز محیط نادیده گرفته می‌شوند.`n- مقادیر کمتر: حساسیت بالاتر (مناسب برای محیط ساکت).`n- مقادیر بیشتر: حساسیت کمتر (مناسب برای محیط شلوغ).`nبرای پیدا کردن مقدار ایده آل از دکمه «تست» استفاده کنید.",
-        "TestBtn",     "میکروفون را به مدت ۳ ثانیه تست می‌کند و میزان نویز محیط و قدرت صدای شما را نمایش داده و مقدار مناسب حساسیت را پیشنهاد می‌دهد.",
-        "DynChk",      "تطبیق خودکار حساسیت با نویز محیط (Dynamic Energy Threshold).`nبرنامه به طور خودکار نویزهای ناگهانی پس‌زمینه را تشخیص داده و حساسیت میکروفون را تغییر می‌دهد تا با تغییر نویز محیط، دقت ضبط کاهش نیابد.`nتوصیه می‌شود فعال بماند."
+        "TestBtn",     "میکروفون را به مدت ۳ ثانیه تست می‌کند و میزان نویز محیط و قدرت صدای شما را نمایش داده و مقدار مناسب حساسیت را پیشنهاد می‌دهد."
     )
 
     if tips.Has(name)
@@ -340,6 +346,7 @@ HoverCheck(*) {
 ; ── Microphone energy test ──────────────────────────────────────
 TestMic(btn, *) {
     g := btn.Gui
+    g.Opt("+OwnDialogs")
     g["TestBtn"].Enabled := false
     g["TestBtn"].Text := "..."
 
@@ -386,7 +393,8 @@ TestMic(btn, *) {
 ; ══════════════════════════════════════════════════════════════════
 SaveSettings(btn, *) {
     global SettingsWin, Lang, TimeoutSec, PhraseLimit, BufferSec
-    global PauseThreshold, EnergyLevel, DynamicEnergy, CfgFile, LangCodes
+    global PauseThreshold, EnergyLevel, CfgFile, LangCodes
+    global ExcludeChrome, ExcludeEdge, ExcludeFirefox, ExcludeBrave, ExcludeOpera
 
     g := btn.Gui
 
@@ -402,7 +410,11 @@ SaveSettings(btn, *) {
     PauseThreshold := saved.PauseEdit
     BufferSec      := saved.BufferEdit
     EnergyLevel    := saved.EnergyEdit
-    DynamicEnergy  := saved.DynChk ? "1" : "0"
+    ExcludeChrome  := saved.ExcludeChromeChk ? "1" : "0"
+    ExcludeEdge    := saved.ExcludeEdgeChk   ? "1" : "0"
+    ExcludeFirefox := saved.ExcludeFirefoxChk ? "1" : "0"
+    ExcludeBrave   := saved.ExcludeBraveChk   ? "1" : "0"
+    ExcludeOpera   := saved.ExcludeOperaChk   ? "1" : "0"
 
     ; Validate (fall back to defaults if non-numeric)
     if !IsNumber(TimeoutSec)
@@ -423,10 +435,31 @@ SaveSettings(btn, *) {
     IniWrite(PauseThreshold, CfgFile, "General", "PauseThreshold")
     IniWrite(BufferSec,      CfgFile, "General", "Buffer")
     IniWrite(EnergyLevel,    CfgFile, "General", "EnergyLevel")
-    IniWrite(DynamicEnergy,  CfgFile, "General", "DynamicEnergy")
+    IniWrite(ExcludeChrome,  CfgFile, "General", "ExcludeChrome")
+    IniWrite(ExcludeEdge,    CfgFile, "General", "ExcludeEdge")
+    IniWrite(ExcludeFirefox, CfgFile, "General", "ExcludeFirefox")
+    IniWrite(ExcludeBrave,   CfgFile, "General", "ExcludeBrave")
+    IniWrite(ExcludeOpera,   CfgFile, "General", "ExcludeOpera")
 
     CloseSettings(g)
 
     ToolTip("تنظیمات ذخیره شد")
     SetTimer((*) => ToolTip(), -1500)
+}
+
+ShouldEnableHotkey() {
+    try {
+        activeProcess := WinGetProcessName("A")
+        if (activeProcess = "chrome.exe" && ExcludeChrome = "1")
+            return false
+        if (activeProcess = "msedge.exe" && ExcludeEdge = "1")
+            return false
+        if (activeProcess = "firefox.exe" && ExcludeFirefox = "1")
+            return false
+        if (activeProcess = "brave.exe" && ExcludeBrave = "1")
+            return false
+        if (activeProcess = "opera.exe" && ExcludeOpera = "1")
+            return false
+    }
+    return true
 }
