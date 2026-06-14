@@ -45,7 +45,7 @@ global LangCodes := ["fa-IR",    "en-US",    "ar-SA",   "tr-TR",
 ; ══════════════════════════════════════════════════════════════════
 A_IconTip := "Voice-to-Text  (Alt+Q)"
 
-iconPath := A_ScriptDir "\icon.ico"
+iconPath := A_ScriptDir "\icon-off.ico"
 if FileExist(iconPath)
     TraySetIcon(iconPath)
 
@@ -104,7 +104,9 @@ StartStreaming() {
 
     StreamActive := true
     A_IconTip := "در حال ضبط...  (Alt+Q برای توقف)"
-    TraySetIcon(A_ScriptDir "\icon.ico", , true)   ; keep icon, mark as running
+    iconOnPath := A_ScriptDir "\icon-on.ico"
+    if FileExist(iconOnPath)
+        TraySetIcon(iconOnPath, , true)
     SoundBeep(750, 200)
 
     SetTimer(StreamPoll, 300)
@@ -129,6 +131,9 @@ StopStreaming() {
     StreamPoll(true)
 
     A_IconTip := "Voice-to-Text  (Alt+Q)"
+    iconOffPath := A_ScriptDir "\icon-off.ico"
+    if FileExist(iconOffPath)
+        TraySetIcon(iconOffPath, , true)
     SoundBeep(1000, 150)
 }
 
