@@ -12,9 +12,19 @@ global PhraseLimit    := IniRead(CfgFile, "General", "PhraseLimit",    "30")
 global PauseThreshold := IniRead(CfgFile, "General", "PauseThreshold", "2.0")
 global EnergyLevel    := IniRead(CfgFile, "General", "EnergyLevel",    "300")
 global DynamicEnergy  := IniRead(CfgFile, "General", "DynamicEnergy",  "1")
+global BufferSec      := IniRead(CfgFile, "General", "Buffer",         "0.8")
 global SettingsWin    := ""
 global HoverActive    := false
 global HoverLast      := ""
+
+; ── Streaming state ──────────────────────────────────────────────
+global StreamActive    := false
+global StreamPID       := 0
+global StreamLinesDone := 0
+global StreamHwnd      := 0
+global StreamCtrl      := 0
+global StreamOutFile   := A_Temp "\vtt_stream_out.txt"
+global StreamStopFile  := A_Temp "\vtt_stream_stop.txt"
 
 global LangNames := ["فارسی",    "English",  "عربی",    "Turkish",
                      "German",   "French",   "Spanish", "Russian",
@@ -43,52 +53,127 @@ A_TrayMenu.ClickCount := 1        ; single left-click opens Settings
 ;  Hotkey:  Alt + Q
 ; ══════════════════════════════════════════════════════════════════
 !q:: {
-    ; Immediately cancel the Windows Alt-menu activation
-    Send("{Blind}{vkE8}")
+    Send("{Blind}{vkE8}")   ; suppress Windows Alt-menu
+    if StreamActive
+        StopStreaming()
+    else
+        StartStreaming()
+}
 
-    ; ── 1. Remember the currently focused window and control ──
-    hwnd := 0
-    ctrlHwnd := 0
-    try hwnd := WinGetID("A")
-    if hwnd {
-        try ctrlHwnd := ControlGetFocus("ahk_id " hwnd)
-    }
+StartStreaming() {
+    global StreamActive, StreamPID, StreamLinesDone
+    global StreamHwnd, StreamCtrl, StreamOutFile, StreamStopFile
+    global Lang, PauseThreshold, EnergyLevel, DynamicEnergy, BufferSec
 
-    ; ── 2. "Recording" beep ──
-    SoundBeep(750, 200)
+    ; Remember focused window and control
+    StreamHwnd := 0
+    StreamCtrl := 0
+    try StreamHwnd := WinGetID("A")
+    if StreamHwnd
+        try StreamCtrl := ControlGetFocus("ahk_id " StreamHwnd)
 
-    ; ── 3. Run dictation.py (wait for it to finish) ──
+    ; Clean slate
+    try FileDelete(StreamOutFile)
+    try FileDelete(StreamStopFile)
+    StreamLinesDone := 0
+
+    ; Launch Python streaming process
     dynFlag := (DynamicEnergy = "1") ? " --dynamic-energy" : ""
-    RunWait(
-        'pythonw "' A_ScriptDir '\dictation.py"'
-        . ' --lang "'            Lang            '"'
-        . ' --timeout '          TimeoutSec
-        . ' --phrase-limit '     PhraseLimit
+    Run(
+        'pythonw "' A_ScriptDir '\dictation_stream.py"'
+        . ' --output "'        StreamOutFile  '"'
+        . ' --stop-flag "'     StreamStopFile '"'
+        . ' --lang "'          Lang           '"'
         . ' --pause-threshold '  PauseThreshold
         . ' --energy-threshold ' EnergyLevel
+        . ' --buffer '           BufferSec
         . dynFlag,
-        A_ScriptDir, "Hide")
+        A_ScriptDir, "Hide", &StreamPID)
 
-    ; ── 4. "Done" beep ──
-    SoundBeep(1000, 150)
+    StreamActive := true
+    A_IconTip := "در حال ضبط...  (Alt+Q برای توقف)"
+    TraySetIcon(A_ScriptDir "\icon.ico", , true)   ; keep icon, mark as running
+    SoundBeep(750, 200)
 
-    ; ── 5. Forcefully restore focus to original window + control ──
-    if hwnd {
-        try {
-            DllCall("SetForegroundWindow", "Ptr", hwnd)
-            WinActivate("ahk_id " hwnd)
-            WinWaitActive("ahk_id " hwnd,, 2)
-            if ctrlHwnd
-                ControlFocus(ctrlHwnd, "ahk_id " hwnd)
-        }
+    SetTimer(StreamPoll, 300)
+}
+
+StopStreaming() {
+    global StreamActive, StreamPID, StreamStopFile
+    StreamActive := false
+    SetTimer(StreamPoll, 0)
+
+    ; Signal Python to exit
+    try FileAppend("stop", StreamStopFile)
+
+    ; Give Python up to 2 s to exit cleanly
+    loop 20 {
+        if !ProcessExist(StreamPID)
+            break
+        Sleep(100)
     }
 
-    ; ── 6. Paste (block input briefly to prevent interference) ──
-    Sleep(100)
-    BlockInput("SendAndMouse")
-    Send("^v")
-    Sleep(50)
-    BlockInput("Off")
+    A_IconTip := "Voice-to-Text  (Alt+Q)"
+    SoundBeep(1000, 150)
+}
+
+StreamPoll() {
+    global StreamActive, StreamOutFile, StreamLinesDone
+    global StreamHwnd, StreamCtrl, StreamPID
+
+    if !StreamActive
+        return
+
+    ; Python died unexpectedly?
+    if !ProcessExist(StreamPID) {
+        StopStreaming()
+        return
+    }
+
+    ; Read output file
+    content := ""
+    try content := FileRead(StreamOutFile, "UTF-8")
+    if !content
+        return
+
+    ; Split into lines, drop trailing empty
+    lines := StrSplit(content, "`n", "`r")
+    while (lines.Length > 0 && lines[lines.Length] = "")
+        lines.RemoveAt(lines.Length)
+
+    if lines.Length <= StreamLinesDone
+        return
+
+    ; Collect new phrases
+    newLines := []
+    loop lines.Length - StreamLinesDone
+        newLines.Push(lines[StreamLinesDone + A_Index])
+    StreamLinesDone := lines.Length
+
+    ; Restore focus to the original text field
+    if StreamHwnd {
+        try {
+            DllCall("SetForegroundWindow", "Ptr", StreamHwnd)
+            WinActivate("ahk_id " StreamHwnd)
+            WinWaitActive("ahk_id " StreamHwnd,, 1)
+            if StreamCtrl
+                ControlFocus(StreamCtrl, "ahk_id " StreamHwnd)
+        }
+    }
+    Sleep(60)
+
+    ; Type each new phrase via clipboard (handles RTL correctly)
+    for line in newLines {
+        if !line
+            continue
+        A_Clipboard := line " "
+        ClipWait(1)
+        BlockInput("SendAndMouse")
+        Send("^v")
+        Sleep(60)
+        BlockInput("Off")
+        Sleep(30)
+    }
 }
 
 ; ══════════════════════════════════════════════════════════════════
@@ -133,6 +218,10 @@ OpenSettings(*) {
     ; ── Pause threshold ──
     g.Add("Text",, "مکث = پایان جمله (ثانیه):")
     g.Add("Edit", "w260 vPauseEdit", PauseThreshold)
+
+    ; ── Buffer duration ──
+    g.Add("Text",, "بافر صوتی (ثانیه):")
+    g.Add("Edit", "w260 vBufferEdit", BufferSec)
 
     ; ── Energy threshold ──
     g.Add("Text",, "حساسیت میکروفون:")
@@ -202,13 +291,14 @@ HoverCheck(*) {
     HoverLast := name
 
     tips := Map(
-        "LangDDL",     "زبان تشخیص گفتار را انتخاب کنید.`nفارسی = fa-IR | انگلیسی = en-US",
-        "TimeoutEdit", "پس از فشردن Alt+Q، چند ثانیه منتظر شروع صحبت بماند؟`nاگر در این مدت صدایی نیاید، لغو می‌شود.`nپیشنهاد: ۵ تا ۱۰",
-        "PhraseEdit",  "حداکثر مدت ضبط یک جمله (ثانیه).`nاگر بیشتر از این صحبت کنید، ضبط قطع می‌شود.`nپیشنهاد: ۳۰",
-        "PauseEdit",   "چند ثانیه سکوت = پایان جمله.`nکوتاه‌تر: سریع‌تر قطع می‌کند.`nبلندتر: صبر بیشتری برای مکث طبیعی.`nپیشنهاد: ۱ تا ۲",
-        "EnergyEdit",  "حساسیت میکروفون (عدد انرژی).`nکمتر = حساس‌تر | بیشتر = فقط صداهای بلند.`nروی دکمه تست کلیک کنید تا مقدار ایده‌آل را بیابید.",
-        "TestBtn",     "میکروفون را ۳ ثانیه تست می‌کند و مقدار انرژی صدای شما را نشان می‌دهد.",
-        "DynChk",      "اگر فعال باشد، حساسیت میکروفون به‌طور خودکار تنظیم می‌شود.`nدر اکثر موارد بهتر است فعال بماند."
+        "LangDDL",     "زبان گفتاری که می‌خواهید به متن تبدیل شود را انتخاب کنید.`nپشتیبانی از زبان‌های مختلف از جمله فارسی (fa-IR)، انگلیسی (en-US)، عربی و غیره.`nانتخاب زبان صحیح، دقت تشخیص را به شدت افزایش می‌دهد.",
+        "TimeoutEdit", "حداکثر زمانی (به ثانیه) که برنامه پس از فعال شدن (Alt+Q) منتظر می‌ماند تا شما شروع به صحبت کنید.`nاگر در این مدت هیچ صدایی دریافت نشود، ضبط خودکار متوقف می‌شود تا منابع سیستم مصرف نشوند.`nپیشنهاد: ۵ تا ۱۰ ثانیه.",
+        "PhraseEdit",  "حداکثر مدت زمان ضبط مداوم یک جمله (به ثانیه).`nبرنامه قبل از رسیدن به این محدودیت، صحبت‌های شما را پردازش و تایپ کرده و سپس بدون وقفه جمله جدیدی را آغاز می‌کند.`nپیشنهاد: ۳۰ ثانیه.",
+        "PauseEdit",   "میزان مکث و سکوت شما (به ثانیه) که برنامه آن را به عنوان پایان جمله تلقی می‌کند.`nپس از این مکث، جمله بلافاصله تایپ می‌شود.`n- مقادیر کمتر (مثلا ۱.۰): درج سریع‌تر متن.`n- مقادیر بیشتر (مثلا ۲.۰): فرصت بیشتر برای مکث‌های طبیعی حین صحبت.`nپیشنهاد: ۱.۵ تا ۲.۵ ثانیه.",
+        "BufferEdit",  "میزان صوتی (به ثانیه) که از قبل و بعد از شروع گفتار در حافظه نگه داشته می‌شود.`nاین قابلیت از قطع شدن حروف یا کلمات اول (مثل «ب» یا «پ») و کلمات پایانی جملات پیشگیری می‌کند.`nاگر ابتدا یا انتهای جملاتتان ناقص تایپ می‌شود، این مقدار را افزایش دهید.`nپیشنهاد: ۰.۵ تا ۱.۰ ثانیه.",
+        "EnergyEdit",  "حداقل آستانه انرژی صدا برای شروع ضبط گفتار.`nصداهای ضعیف‌تر از این مقدار به عنوان نویز محیط نادیده گرفته می‌شوند.`n- مقادیر کمتر: حساسیت بالاتر (مناسب برای محیط ساکت).`n- مقادیر بیشتر: حساسیت کمتر (مناسب برای محیط شلوغ).`nبرای پیدا کردن مقدار ایده آل از دکمه «تست» استفاده کنید.",
+        "TestBtn",     "میکروفون را به مدت ۳ ثانیه تست می‌کند و میزان نویز محیط و قدرت صدای شما را نمایش داده و مقدار مناسب حساسیت را پیشنهاد می‌دهد.",
+        "DynChk",      "تطبیق خودکار حساسیت با نویز محیط (Dynamic Energy Threshold).`nبرنامه به طور خودکار نویزهای ناگهانی پس‌زمینه را تشخیص داده و حساسیت میکروفون را تغییر می‌دهد تا با تغییر نویز محیط، دقت ضبط کاهش نیابد.`nتوصیه می‌شود فعال بماند."
     )
 
     if tips.Has(name)
@@ -265,7 +355,7 @@ TestMic(btn, *) {
 ;  Save Settings
 ; ══════════════════════════════════════════════════════════════════
 SaveSettings(btn, *) {
-    global SettingsWin, Lang, TimeoutSec, PhraseLimit
+    global SettingsWin, Lang, TimeoutSec, PhraseLimit, BufferSec
     global PauseThreshold, EnergyLevel, DynamicEnergy, CfgFile, LangCodes
 
     g := btn.Gui
@@ -280,6 +370,7 @@ SaveSettings(btn, *) {
     TimeoutSec     := saved.TimeoutEdit
     PhraseLimit    := saved.PhraseEdit
     PauseThreshold := saved.PauseEdit
+    BufferSec      := saved.BufferEdit
     EnergyLevel    := saved.EnergyEdit
     DynamicEnergy  := saved.DynChk ? "1" : "0"
 
@@ -290,6 +381,8 @@ SaveSettings(btn, *) {
         PhraseLimit := "30"
     if !IsNumber(PauseThreshold)
         PauseThreshold := "2.0"
+    if !IsNumber(BufferSec)
+        BufferSec := "0.8"
     if !IsNumber(EnergyLevel)
         EnergyLevel := "300"
 
@@ -298,6 +391,7 @@ SaveSettings(btn, *) {
     IniWrite(TimeoutSec,     CfgFile, "General", "Timeout")
     IniWrite(PhraseLimit,    CfgFile, "General", "PhraseLimit")
     IniWrite(PauseThreshold, CfgFile, "General", "PauseThreshold")
+    IniWrite(BufferSec,      CfgFile, "General", "Buffer")
     IniWrite(EnergyLevel,    CfgFile, "General", "EnergyLevel")
     IniWrite(DynamicEnergy,  CfgFile, "General", "DynamicEnergy")
 
