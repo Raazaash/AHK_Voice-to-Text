@@ -21,7 +21,7 @@ def main():
                         help="Seconds of silence before giving up")
     parser.add_argument("--phrase-limit",     type=float, default=30,
                         help="Max seconds of speech to capture")
-    parser.add_argument("--pause-threshold",  type=float, default=1.5,
+    parser.add_argument("--pause-threshold",  type=float, default=2.0,
                         help="Seconds of silence that end a phrase")
     parser.add_argument("--energy-threshold", type=float, default=300,
                         help="Mic sensitivity (lower = more sensitive)")
@@ -30,8 +30,10 @@ def main():
     args = parser.parse_args()
 
     recognizer = sr.Recognizer()
-    recognizer.pause_threshold        = args.pause_threshold
-    recognizer.energy_threshold       = args.energy_threshold
+    recognizer.pause_threshold          = args.pause_threshold
+    recognizer.non_speaking_duration    = min(args.pause_threshold, 0.8)
+    recognizer.phrase_threshold         = 0.2
+    recognizer.energy_threshold         = args.energy_threshold
     recognizer.dynamic_energy_threshold = args.dynamic_energy
 
     try:

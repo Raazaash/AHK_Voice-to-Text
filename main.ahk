@@ -9,7 +9,7 @@ global CfgFile        := A_ScriptDir "\settings.ini"
 global Lang           := IniRead(CfgFile, "General", "Language",       "fa-IR")
 global TimeoutSec     := IniRead(CfgFile, "General", "Timeout",        "8")
 global PhraseLimit    := IniRead(CfgFile, "General", "PhraseLimit",    "30")
-global PauseThreshold := IniRead(CfgFile, "General", "PauseThreshold", "1.5")
+global PauseThreshold := IniRead(CfgFile, "General", "PauseThreshold", "2.0")
 global EnergyLevel    := IniRead(CfgFile, "General", "EnergyLevel",    "300")
 global DynamicEnergy  := IniRead(CfgFile, "General", "DynamicEnergy",  "1")
 global SettingsWin    := ""
@@ -43,9 +43,16 @@ A_TrayMenu.ClickCount := 1        ; single left-click opens Settings
 ;  Hotkey:  Alt + Q
 ; ══════════════════════════════════════════════════════════════════
 !q:: {
-    ; ── 1. Remember the currently focused window ──
+    ; Immediately cancel the Windows Alt-menu activation
+    Send("{Blind}{vkE8}")
+
+    ; ── 1. Remember the currently focused window and control ──
     hwnd := 0
+    ctrlHwnd := 0
     try hwnd := WinGetID("A")
+    if hwnd {
+        try ctrlHwnd := ControlGetFocus("ahk_id " hwnd)
+    }
 
     ; ── 2. "Recording" beep ──
     SoundBeep(750, 200)
@@ -65,17 +72,23 @@ A_TrayMenu.ClickCount := 1        ; single left-click opens Settings
     ; ── 4. "Done" beep ──
     SoundBeep(1000, 150)
 
-    ; ── 5. Restore focus to the original window ──
+    ; ── 5. Forcefully restore focus to original window + control ──
     if hwnd {
         try {
+            DllCall("SetForegroundWindow", "Ptr", hwnd)
             WinActivate("ahk_id " hwnd)
             WinWaitActive("ahk_id " hwnd,, 2)
+            if ctrlHwnd
+                ControlFocus(ctrlHwnd, "ahk_id " hwnd)
         }
     }
 
-    ; ── 6. Paste ──
-    Sleep(150)
+    ; ── 6. Paste (block input briefly to prevent interference) ──
+    Sleep(100)
+    BlockInput("SendAndMouse")
     Send("^v")
+    Sleep(50)
+    BlockInput("Off")
 }
 
 ; ══════════════════════════════════════════════════════════════════
@@ -245,7 +258,7 @@ TestMic(btn, *) {
         . suggestLine
         . "`n`nعدد حساسیت باید بین سکوت و صدای شما باشد."
 
-    MsgBox(msg, "تست میکروفون", "Icon*")
+    MsgBox(msg, "تست میکروفون", "Iconi")
 }
 
 ; ══════════════════════════════════════════════════════════════════
@@ -271,10 +284,14 @@ SaveSettings(btn, *) {
     DynamicEnergy  := saved.DynChk ? "1" : "0"
 
     ; Validate (fall back to defaults if non-numeric)
-    if !IsNumber(TimeoutSec)     TimeoutSec     := "8"
-    if !IsNumber(PhraseLimit)    PhraseLimit    := "30"
-    if !IsNumber(PauseThreshold) PauseThreshold := "1.5"
-    if !IsNumber(EnergyLevel)    EnergyLevel    := "300"
+    if !IsNumber(TimeoutSec)
+        TimeoutSec := "8"
+    if !IsNumber(PhraseLimit)
+        PhraseLimit := "30"
+    if !IsNumber(PauseThreshold)
+        PauseThreshold := "2.0"
+    if !IsNumber(EnergyLevel)
+        EnergyLevel := "300"
 
     ; Persist
     IniWrite(Lang,           CfgFile, "General", "Language")
