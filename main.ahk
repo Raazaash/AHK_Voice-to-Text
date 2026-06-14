@@ -25,6 +25,7 @@ global StreamHwnd      := 0
 global StreamCtrl      := 0
 global StreamOutFile   := A_Temp "\vtt_stream_out.txt"
 global StreamStopFile  := A_Temp "\vtt_stream_stop.txt"
+global StreamStartTime := 0
 
 global LangNames := ["فارسی",    "English",  "عربی",    "Turkish",
                      "German",   "French",   "Spanish", "Russian",
@@ -60,10 +61,12 @@ A_TrayMenu.ClickCount := 1        ; single left-click opens Settings
         StartStreaming()
 }
 
+
 StartStreaming() {
-    global StreamActive, StreamPID, StreamLinesDone
+    global StreamActive, StreamPID, StreamLinesDone, StreamStartTime
     global StreamHwnd, StreamCtrl, StreamOutFile, StreamStopFile
     global Lang, PauseThreshold, EnergyLevel, DynamicEnergy, BufferSec
+    global TimeoutSec, PhraseLimit
 
     ; Remember focused window and control
     StreamHwnd := 0
@@ -76,6 +79,7 @@ StartStreaming() {
     try FileDelete(StreamOutFile)
     try FileDelete(StreamStopFile)
     StreamLinesDone := 0
+    StreamStartTime := A_TickCount
 
     ; Launch Python streaming process
     dynFlag := (DynamicEnergy = "1") ? " --dynamic-energy" : ""
@@ -87,6 +91,8 @@ StartStreaming() {
         . ' --pause-threshold '  PauseThreshold
         . ' --energy-threshold ' EnergyLevel
         . ' --buffer '           BufferSec
+        . ' --timeout '          TimeoutSec
+        . ' --phrase-limit '     PhraseLimit
         . dynFlag,
         A_ScriptDir, "Hide", &StreamPID)
 
@@ -113,19 +119,22 @@ StopStreaming() {
         Sleep(100)
     }
 
+    ; Process any final text that Python transcribed before exiting
+    StreamPoll(true)
+
     A_IconTip := "Voice-to-Text  (Alt+Q)"
     SoundBeep(1000, 150)
 }
 
-StreamPoll() {
+StreamPoll(force := false) {
     global StreamActive, StreamOutFile, StreamLinesDone
     global StreamHwnd, StreamCtrl, StreamPID
 
-    if !StreamActive
+    if !StreamActive && !force
         return
 
     ; Python died unexpectedly?
-    if !ProcessExist(StreamPID) {
+    if !force && !ProcessExist(StreamPID) {
         StopStreaming()
         return
     }
@@ -197,7 +206,7 @@ OpenSettings(*) {
 
     ; ── Language ──
     g.Add("Text",, "زبان:")
-    ddl := g.Add("DropDownList", "w260 vLangDDL", LangNames)
+    ddl := g.Add("DropDownList", "w416 vLangDDL", LangNames)
     for i, code in LangCodes {
         if (code = Lang) {
             ddl.Choose(i)
@@ -206,39 +215,60 @@ OpenSettings(*) {
     }
     if (ddl.Value = 0)
         ddl.Choose(1)
+    g.SetFont("s8 c666666")
+    g.Add("Text", "w416 +Wrap", "زبان گفتار جهت پردازش دقیق (پیشنهاد: فارسی)")
+    g.SetFont("s10 cDefault")
 
     ; ── Timeout ──
-    g.Add("Text",, "زمان انتظار برای شروع صحبت (ثانیه):")
-    g.Add("Edit", "w260 vTimeoutEdit", TimeoutSec)
+    g.Add("Text", "y+12", "زمان انتظار برای شروع صحبت (ثانیه):")
+    g.Add("Edit", "w416 vTimeoutEdit", TimeoutSec)
+    g.SetFont("s8 c666666")
+    g.Add("Text", "w416 +Wrap", "حداکثر زمان معطلی برای شروع صحبت قبل از لغو خودکار ضبط.")
+    g.SetFont("s10 cDefault")
 
     ; ── Phrase limit ──
-    g.Add("Text",, "حداکثر مدت ضبط یک جمله (ثانیه):")
-    g.Add("Edit", "w260 vPhraseEdit", PhraseLimit)
+    g.Add("Text", "y+12", "حداکثر مدت ضبط یک جمله (ثانیه):")
+    g.Add("Edit", "w416 vPhraseEdit", PhraseLimit)
+    g.SetFont("s8 c666666")
+    g.Add("Text", "w416 +Wrap", "جملات طولانی به بخش‌های کوچکتری با این طول شکسته و تایپ می‌شوند.")
+    g.SetFont("s10 cDefault")
 
     ; ── Pause threshold ──
-    g.Add("Text",, "مکث = پایان جمله (ثانیه):")
-    g.Add("Edit", "w260 vPauseEdit", PauseThreshold)
+    g.Add("Text", "y+12", "مکث = پایان جمله (ثانیه):")
+    g.Add("Edit", "w416 vPauseEdit", PauseThreshold)
+    g.SetFont("s8 c666666")
+    g.Add("Text", "w416 +Wrap", "مدت زمان سکوت شما که به معنی اتمام جمله و درج فوری آن در متن است.")
+    g.SetFont("s10 cDefault")
 
     ; ── Buffer duration ──
-    g.Add("Text",, "بافر صوتی (ثانیه):")
-    g.Add("Edit", "w260 vBufferEdit", BufferSec)
+    g.Add("Text", "y+12", "بافر صوتی (ثانیه):")
+    g.Add("Edit", "w416 vBufferEdit", BufferSec)
+    g.SetFont("s8 c666666")
+    g.Add("Text", "w416 +Wrap", "ذخیره صدا قبل/بعد گفتار جهت جلوگیری از قطع حروف ابتدایی و انتهایی.")
+    g.SetFont("s10 cDefault")
 
     ; ── Energy threshold ──
-    g.Add("Text",, "حساسیت میکروفون:")
-    g.Add("Edit", "w200 vEnergyEdit", EnergyLevel)
-    g.Add("Button", "x+6 yp w48 vTestBtn", "تست").OnEvent("Click", TestMic)
+    g.Add("Text", "y+12", "حساسیت میکروفون:")
+    g.Add("Edit", "w330 vEnergyEdit", EnergyLevel)
+    g.Add("Button", "x+6 yp w80 vTestBtn", "تست").OnEvent("Click", TestMic)
+    g.SetFont("s8 c666666")
+    g.Add("Text", "xm w416 +Wrap", "کمتر = حساس‌تر. مقادیر نویز محیط را فیلتر می‌کند (پیشنهاد با دکمه تست).")
+    g.SetFont("s10 cDefault")
 
     ; ── Dynamic energy toggle ──
-    chk := g.Add("CheckBox", "xm w260 vDynChk", "تنظیم خودکار حساسیت میکروفون")
+    chk := g.Add("CheckBox", "y+12 w416 vDynChk", "تنظیم خودکار حساسیت میکروفون")
     chk.Value := (DynamicEnergy = "1") ? 1 : 0
+    g.SetFont("s8 c666666")
+    g.Add("Text", "w416 +Wrap", "سازگاری هوشمند آستانه انرژی با تغییرات ناگهانی صدای محیط.")
+    g.SetFont("s10 cDefault")
 
     ; ── Hotkey reminder ──
     g.SetFont("s8 italic cGray")
-    g.Add("Text", "w260 Center", "Alt + Q  برای دیکته")
+    g.Add("Text", "y+15 w416 Center", "Alt + Q  برای دیکته")
     g.SetFont("s10 norm", "Segoe UI")
 
     ; ── Save button ──
-    g.Add("Button", "xm w260 Default", "ذخیره").OnEvent("Click", SaveSettings)
+    g.Add("Button", "xm y+12 w416 Default", "ذخیره").OnEvent("Click", SaveSettings)
 
     ; Start hover-tooltip timer
     HoverActive := true
