@@ -1,10 +1,11 @@
 """
 Persian Voice-to-Text Dictation
-Records from the default microphone, sends audio to Google Web Speech API (fa-IR),
+Records from the default microphone, sends audio to Google Web Speech API,
 and copies the recognised text to the clipboard. Exits immediately after.
 """
 
 import sys
+import argparse
 
 try:
     import speech_recognition as sr
@@ -14,25 +15,38 @@ except ImportError:
 
 
 def main():
-    recognizer = sr.Recognizer()
+    parser = argparse.ArgumentParser(description="Voice-to-Text dictation")
+    parser.add_argument("--lang",             default="fa-IR", help="BCP-47 language code")
+    parser.add_argument("--timeout",          type=float, default=8,
+                        help="Seconds of silence before giving up")
+    parser.add_argument("--phrase-limit",     type=float, default=30,
+                        help="Max seconds of speech to capture")
+    parser.add_argument("--pause-threshold",  type=float, default=1.5,
+                        help="Seconds of silence that end a phrase")
+    parser.add_argument("--energy-threshold", type=float, default=300,
+                        help="Mic sensitivity (lower = more sensitive)")
+    parser.add_argument("--dynamic-energy",   action="store_true", default=True,
+                        help="Auto-adjust energy threshold")
+    args = parser.parse_args()
 
-    # Reduce pause-threshold so it stops sooner after the user finishes speaking
-    recognizer.pause_threshold = 1.5
-    recognizer.energy_threshold = 300
-    recognizer.dynamic_energy_threshold = True
+    recognizer = sr.Recognizer()
+    recognizer.pause_threshold        = args.pause_threshold
+    recognizer.energy_threshold       = args.energy_threshold
+    recognizer.dynamic_energy_threshold = args.dynamic_energy
 
     try:
         with sr.Microphone() as source:
-            # Brief ambient-noise calibration (0.5 s keeps startup fast)
             recognizer.adjust_for_ambient_noise(source, duration=0.5)
-
-            # Listen until the user stops talking (phrase_time_limit caps at 30 s)
-            audio = recognizer.listen(source, timeout=8, phrase_time_limit=30)
+            audio = recognizer.listen(
+                source,
+                timeout=args.timeout,
+                phrase_time_limit=args.phrase_limit,
+            )
     except Exception:
         sys.exit(0)
 
     try:
-        text = recognizer.recognize_google(audio, language="fa-IR")
+        text = recognizer.recognize_google(audio, language=args.lang)
     except Exception:
         sys.exit(0)
 
