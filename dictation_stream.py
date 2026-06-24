@@ -9,6 +9,8 @@ import argparse
 import collections
 import math
 import audioop
+import threading
+import queue
 
 try:
     import speech_recognition as sr
@@ -16,7 +18,18 @@ except ImportError:
     sys.exit(1)
 
 
-def listen_interruptible(recognizer, source, stop_flag, timeout=None, phrase_time_limit=None):
+def set_status(status_flag, speaking):
+    if not status_flag:
+        return
+    try:
+        with open(status_flag, "w", encoding="utf-8") as f:
+            f.write("1" if speaking else "0")
+    except Exception:
+        pass
+
+
+def listen_interruptible(recognizer, source, stop_flag, timeout=None,
+                         phrase_time_limit=None, status_flag=None):
     assert isinstance(source, sr.AudioSource), "Source must be an audio source"
     assert source.stream is not None, "Audio source must be entered before listening"
 
@@ -29,6 +42,7 @@ def listen_interruptible(recognizer, source, stop_flag, timeout=None, phrase_tim
     frames = collections.deque()
 
     # 1. Wait until phrase starts
+    set_status(status_flag, False)
     phrase_started = False
     while not os.path.exists(stop_flag):
         elapsed_time += seconds_per_buffer
@@ -47,9 +61,11 @@ def listen_interruptible(recognizer, source, stop_flag, timeout=None, phrase_tim
         energy = audioop.rms(buffer, source.SAMPLE_WIDTH)
         if energy > recognizer.energy_threshold:
             phrase_started = True
+            set_status(status_flag, True)
             break
 
     if os.path.exists(stop_flag) or not phrase_started:
+        set_status(status_flag, False)
         return None
 
     # 2. Read audio input until the phrase ends or stop_flag is set
@@ -79,6 +95,7 @@ def listen_interruptible(recognizer, source, stop_flag, timeout=None, phrase_tim
         if pause_count > pause_buffer_count:
             break
 
+    set_status(status_flag, False)
     stopped_by_flag = os.path.exists(stop_flag)
     if not stopped_by_flag:
         for _ in range(pause_count - non_speaking_buffer_count):
@@ -95,6 +112,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output",           required=True)
     parser.add_argument("--stop-flag",        required=True)
+    parser.add_argument("--status-flag",      default=None)
     parser.add_argument("--lang",             default="fa-IR")
     parser.add_argument("--pause-threshold",  type=float, default=2.0)
     parser.add_argument("--energy-threshold", type=float, default=300)
@@ -110,6 +128,30 @@ def main():
     recognizer.energy_threshold         = args.energy_threshold
     recognizer.dynamic_energy_threshold = False
 
+    # Recognition runs in a worker thread so the capture loop never stalls on
+    # the network call. A blocking recognize_google here would deafen the mic
+    # for the call's duration and drop the start of the next phrase.
+    recog_queue = queue.Queue()
+
+    def recognition_worker():
+        while True:
+            audio = recog_queue.get()
+            if audio is None:   # shutdown sentinel
+                break
+            try:
+                text = recognizer.recognize_google(audio, language=args.lang)
+                if text:
+                    with open(args.output, "a", encoding="utf-8") as f:
+                        f.write(text + "\n")
+                        f.flush()
+            except sr.UnknownValueError:
+                pass
+            except Exception:
+                pass
+
+    worker = threading.Thread(target=recognition_worker, daemon=True)
+    worker.start()
+
     try:
         with sr.Microphone() as source:
             recognizer.adjust_for_ambient_noise(source, duration=0.5)
@@ -121,7 +163,8 @@ def main():
                         source,
                         args.stop_flag,
                         timeout=args.timeout,
-                        phrase_time_limit=args.phrase_limit
+                        phrase_time_limit=args.phrase_limit,
+                        status_flag=args.status_flag
                     )
                 except sr.WaitTimeoutError:
                     break
@@ -129,19 +172,17 @@ def main():
                 if not audio:
                     continue
 
-                try:
-                    text = recognizer.recognize_google(audio, language=args.lang)
-                    if text:
-                        with open(args.output, "a", encoding="utf-8") as f:
-                            f.write(text + "\n")
-                            f.flush()
-                except sr.UnknownValueError:
-                    pass
-                except Exception:
-                    break
+                # Hand off to the worker and immediately resume listening.
+                recog_queue.put(audio)
 
     except Exception:
         pass
+    finally:
+        set_status(args.status_flag, False)
+        recog_queue.put(None)
+        # Let queued phrases finish transcribing before the process exits, so
+        # the last sentence still gets typed.
+        worker.join(timeout=10)
 
 
 if __name__ == "__main__":

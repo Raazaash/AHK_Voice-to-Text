@@ -29,6 +29,8 @@ global StreamHwnd      := 0
 global StreamCtrl      := 0
 global StreamOutFile   := A_Temp "\vtt_stream_out.txt"
 global StreamStopFile  := A_Temp "\vtt_stream_stop.txt"
+global StreamStatusFile := A_Temp "\vtt_stream_status.txt"
+global StreamIconState := ""
 global StreamStartTime := 0
 
 global LangNames := ["فارسی",    "English",  "عربی",    "Turkish",
@@ -73,6 +75,7 @@ A_TrayMenu.ClickCount := 1        ; single left-click opens Settings
 StartStreaming() {
     global StreamActive, StreamPID, StreamLinesDone, StreamStartTime
     global StreamHwnd, StreamCtrl, StreamOutFile, StreamStopFile
+    global StreamStatusFile, StreamIconState
     global Lang, PauseThreshold, EnergyLevel, BufferSec
     global TimeoutSec, PhraseLimit
 
@@ -86,15 +89,17 @@ StartStreaming() {
     ; Clean slate
     try FileDelete(StreamOutFile)
     try FileDelete(StreamStopFile)
+    try FileDelete(StreamStatusFile)
     StreamLinesDone := 0
     StreamStartTime := A_TickCount
 
     ; Launch Python streaming process
     Run(
         'pythonw "' A_ScriptDir '\dictation_stream.py"'
-        . ' --output "'        StreamOutFile  '"'
-        . ' --stop-flag "'     StreamStopFile '"'
-        . ' --lang "'          Lang           '"'
+        . ' --output "'        StreamOutFile   '"'
+        . ' --stop-flag "'     StreamStopFile  '"'
+        . ' --status-flag "'   StreamStatusFile '"'
+        . ' --lang "'          Lang            '"'
         . ' --pause-threshold '  PauseThreshold
         . ' --energy-threshold ' EnergyLevel
         . ' --buffer '           BufferSec
@@ -104,18 +109,21 @@ StartStreaming() {
 
     StreamActive := true
     A_IconTip := "در حال ضبط...  (Alt+Q برای توقف)"
-    iconOnPath := A_ScriptDir "\icon-on.ico"
-    if FileExist(iconOnPath)
-        TraySetIcon(iconOnPath, , true)
+    StreamIconState := "idle"
+    iconIdlePath := A_ScriptDir "\icon-idle.ico"
+    if FileExist(iconIdlePath)
+        TraySetIcon(iconIdlePath, , true)
     SoundBeep(750, 200)
 
     SetTimer(StreamPoll, 300)
+    SetTimer(StreamIconPoll, 120)
 }
 
 StopStreaming() {
-    global StreamActive, StreamPID, StreamStopFile
+    global StreamActive, StreamPID, StreamStopFile, StreamIconState
     StreamActive := false
     SetTimer(StreamPoll, 0)
+    SetTimer(StreamIconPoll, 0)
 
     ; Signal Python to exit
     try FileAppend("stop", StreamStopFile)
@@ -131,10 +139,30 @@ StopStreaming() {
     StreamPoll(true)
 
     A_IconTip := "Voice-to-Text  (Alt+Q)"
+    StreamIconState := ""
     iconOffPath := A_ScriptDir "\icon-off.ico"
     if FileExist(iconOffPath)
         TraySetIcon(iconOffPath, , true)
     SoundBeep(1000, 150)
+}
+
+; ── Tray icon reflects live speech detection ─────────────────────
+StreamIconPoll() {
+    global StreamActive, StreamStatusFile, StreamIconState
+    if !StreamActive
+        return
+
+    status := "0"
+    try status := Trim(FileRead(StreamStatusFile, "UTF-8"))
+
+    desired := (status = "1") ? "active" : "idle"
+    if (desired = StreamIconState)
+        return
+
+    StreamIconState := desired
+    iconFile := A_ScriptDir "\icon-" desired ".ico"
+    if FileExist(iconFile)
+        TraySetIcon(iconFile, , true)
 }
 
 StreamPoll(force := false) {
@@ -217,6 +245,9 @@ OpenSettings(*) {
 
     ; ── Language ──
     g.Add("Text",, "زبان:")
+    g.SetFont("s8 c666666")
+    g.Add("Text", "w416 +Wrap", "زبان گفتار جهت پردازش دقیق (پیشنهاد: فارسی)")
+    g.SetFont("s10 cDefault")
     ddl := g.Add("DropDownList", "w416 vLangDDL", LangNames)
     for i, code in LangCodes {
         if (code = Lang) {
@@ -226,45 +257,42 @@ OpenSettings(*) {
     }
     if (ddl.Value = 0)
         ddl.Choose(1)
-    g.SetFont("s8 c666666")
-    g.Add("Text", "w416 +Wrap", "زبان گفتار جهت پردازش دقیق (پیشنهاد: فارسی)")
-    g.SetFont("s10 cDefault")
 
     ; ── Timeout ──
     g.Add("Text", "y+12", "زمان انتظار برای شروع صحبت (ثانیه):")
-    g.Add("Edit", "w416 vTimeoutEdit", TimeoutSec)
     g.SetFont("s8 c666666")
-    g.Add("Text", "w416 +Wrap", "حداکثر زمان معطلی برای شروع صحبت قبل از لغو خودکار ضبط.")
+    g.Add("Text", "w416 +Wrap", "حداکثر زمان معطلی برای شروع صحبت قبل از لغو خودکار ضبط.`n۰ = نامحدود؛ تا فشردن دوبارهٔ Alt+Q مدام گوش می‌دهد.")
     g.SetFont("s10 cDefault")
+    g.Add("Edit", "w416 vTimeoutEdit", TimeoutSec)
 
     ; ── Phrase limit ──
     g.Add("Text", "y+12", "حداکثر مدت ضبط یک جمله (ثانیه):")
-    g.Add("Edit", "w416 vPhraseEdit", PhraseLimit)
     g.SetFont("s8 c666666")
     g.Add("Text", "w416 +Wrap", "جملات طولانی به بخش‌های کوچکتری با این طول شکسته و تایپ می‌شوند.")
     g.SetFont("s10 cDefault")
+    g.Add("Edit", "w416 vPhraseEdit", PhraseLimit)
 
     ; ── Pause threshold ──
     g.Add("Text", "y+12", "مکث = پایان جمله (ثانیه):")
-    g.Add("Edit", "w416 vPauseEdit", PauseThreshold)
     g.SetFont("s8 c666666")
     g.Add("Text", "w416 +Wrap", "مدت زمان سکوت شما که به معنی اتمام جمله و درج فوری آن در متن است.")
     g.SetFont("s10 cDefault")
+    g.Add("Edit", "w416 vPauseEdit", PauseThreshold)
 
     ; ── Buffer duration ──
     g.Add("Text", "y+12", "بافر صوتی (ثانیه):")
-    g.Add("Edit", "w416 vBufferEdit", BufferSec)
     g.SetFont("s8 c666666")
     g.Add("Text", "w416 +Wrap", "ذخیره صدا قبل/بعد گفتار جهت جلوگیری از قطع حروف ابتدایی و انتهایی.")
     g.SetFont("s10 cDefault")
+    g.Add("Edit", "w416 vBufferEdit", BufferSec)
 
     ; ── Energy threshold ──
     g.Add("Text", "y+12", "حساسیت میکروفون:")
-    g.Add("Edit", "w330 vEnergyEdit", EnergyLevel)
-    g.Add("Button", "x+6 yp w80 vTestBtn", "تست").OnEvent("Click", TestMic)
     g.SetFont("s8 c666666")
-    g.Add("Text", "xm w416 +Wrap", "کمتر = حساس‌تر. مقادیر نویز محیط را فیلتر می‌کند (پیشنهاد با دکمه تست).")
+    g.Add("Text", "w416 +Wrap", "کمتر = حساس‌تر. مقادیر نویز محیط را فیلتر می‌کند (پیشنهاد با دکمه تست).")
     g.SetFont("s10 cDefault")
+    g.Add("Edit", "xm w330 vEnergyEdit", EnergyLevel)
+    g.Add("Button", "x+6 yp w80 vTestBtn", "تست").OnEvent("Click", TestMic)
 
     ; ── Browser exclusions ──
     g.Add("GroupBox", "y+12 w416 h60", "غیرفعال کردن میانبر (Alt + Q) در مرورگرهای:")
