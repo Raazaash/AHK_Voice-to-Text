@@ -11,10 +11,22 @@ import math
 import audioop
 import threading
 import queue
+import logging
+
+# Log startup/runtime failures next to the script. Without this, a swallowed
+# exception (e.g. an invalid settings combo) just makes the recorder vanish
+# silently, which is very hard to diagnose.
+LOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dictation_error.log")
+logging.basicConfig(
+    filename=LOG_PATH,
+    level=logging.INFO,
+    format="%(asctime)s  %(levelname)s  %(message)s",
+)
 
 try:
     import speech_recognition as sr
 except ImportError:
+    logging.error("speech_recognition is not installed")
     sys.exit(1)
 
 
@@ -123,7 +135,9 @@ def main():
 
     recognizer = sr.Recognizer()
     recognizer.pause_threshold          = args.pause_threshold
-    recognizer.non_speaking_duration    = args.buffer
+    # speech_recognition asserts pause_threshold >= non_speaking_duration;
+    # clamp so any settings combo (e.g. buffer > pause) can't crash startup.
+    recognizer.non_speaking_duration    = min(args.buffer, args.pause_threshold)
     recognizer.phrase_threshold         = 0.2
     recognizer.energy_threshold         = args.energy_threshold
     recognizer.dynamic_energy_threshold = False
@@ -145,12 +159,15 @@ def main():
                         f.write(text + "\n")
                         f.flush()
             except sr.UnknownValueError:
-                pass
+                pass   # nothing intelligible in this phrase — normal, not logged
             except Exception:
-                pass
+                logging.exception("recognition failed")
 
     worker = threading.Thread(target=recognition_worker, daemon=True)
     worker.start()
+
+    logging.info("dictation started (lang=%s, pause=%s, energy=%s, timeout=%s)",
+                 args.lang, args.pause_threshold, args.energy_threshold, args.timeout)
 
     try:
         with sr.Microphone() as source:
@@ -176,7 +193,7 @@ def main():
                 recog_queue.put(audio)
 
     except Exception:
-        pass
+        logging.exception("dictation crashed")
     finally:
         set_status(args.status_flag, False)
         recog_queue.put(None)

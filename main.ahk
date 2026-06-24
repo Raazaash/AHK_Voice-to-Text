@@ -12,6 +12,7 @@ global PhraseLimit    := IniRead(CfgFile, "General", "PhraseLimit",    "30")
 global PauseThreshold := IniRead(CfgFile, "General", "PauseThreshold", "2.0")
 global EnergyLevel    := IniRead(CfgFile, "General", "EnergyLevel",    "300")
 global BufferSec      := IniRead(CfgFile, "General", "Buffer",         "0.8")
+global InsertMode     := IniRead(CfgFile, "General", "InsertMode",     "paste")  ; "paste" | "type"
 global ExcludeChrome  := IniRead(CfgFile, "General", "ExcludeChrome",  "1")
 global ExcludeEdge    := IniRead(CfgFile, "General", "ExcludeEdge",    "0")
 global ExcludeFirefox := IniRead(CfgFile, "General", "ExcludeFirefox", "0")
@@ -25,8 +26,6 @@ global HoverLast      := ""
 global StreamActive    := false
 global StreamPID       := 0
 global StreamLinesDone := 0
-global StreamHwnd      := 0
-global StreamCtrl      := 0
 global StreamOutFile   := A_Temp "\vtt_stream_out.txt"
 global StreamStopFile  := A_Temp "\vtt_stream_stop.txt"
 global StreamStatusFile := A_Temp "\vtt_stream_status.txt"
@@ -58,6 +57,15 @@ A_TrayMenu.Add("Exit", (*) => ExitApp())
 A_TrayMenu.Default := "Settings"
 A_TrayMenu.ClickCount := 1        ; single left-click opens Settings
 
+; Ensure the Python recorder never outlives this script (Exit / reload / crash),
+; otherwise it keeps holding the microphone as an orphan process.
+OnExit(ShutdownStream)
+
+; A leftover recorder from a previous hard crash would still hold the mic.
+; Only one AHK instance runs (#SingleInstance Force), so any existing
+; recorder here is necessarily an orphan — clear it on startup.
+KillOrphanRecorders()
+
 ; ══════════════════════════════════════════════════════════════════
 ;  Hotkey:  Alt + Q
 ; ══════════════════════════════════════════════════════════════════
@@ -74,17 +82,10 @@ A_TrayMenu.ClickCount := 1        ; single left-click opens Settings
 
 StartStreaming() {
     global StreamActive, StreamPID, StreamLinesDone, StreamStartTime
-    global StreamHwnd, StreamCtrl, StreamOutFile, StreamStopFile
+    global StreamOutFile, StreamStopFile
     global StreamStatusFile, StreamIconState
     global Lang, PauseThreshold, EnergyLevel, BufferSec
     global TimeoutSec, PhraseLimit
-
-    ; Remember focused window and control
-    StreamHwnd := 0
-    StreamCtrl := 0
-    try StreamHwnd := WinGetID("A")
-    if StreamHwnd
-        try StreamCtrl := ControlGetFocus("ahk_id " StreamHwnd)
 
     ; Clean slate
     try FileDelete(StreamOutFile)
@@ -115,7 +116,7 @@ StartStreaming() {
         TraySetIcon(iconIdlePath, , true)
     SoundBeep(750, 200)
 
-    SetTimer(StreamPoll, 300)
+    SetTimer(StreamPoll, 120)
     SetTimer(StreamIconPoll, 120)
 }
 
@@ -146,6 +147,36 @@ StopStreaming() {
     SoundBeep(1000, 150)
 }
 
+; ── Kill any stray recorder process from a previous crash ────────
+KillOrphanRecorders() {
+    try {
+        query := "SELECT ProcessId, CommandLine FROM Win32_Process "
+               . "WHERE Name='pythonw.exe' OR Name='python.exe'"
+        for proc in ComObjGet("winmgmts:").ExecQuery(query) {
+            cmd := proc.CommandLine
+            if (cmd && InStr(cmd, "dictation_stream.py"))
+                try ProcessClose(proc.ProcessId)
+        }
+    }
+}
+
+; ── Guarantee the Python recorder dies with this script ──────────
+ShutdownStream(*) {
+    global StreamPID, StreamStopFile
+
+    ; Ask Python to exit cleanly (releases the microphone)
+    try FileAppend("stop", StreamStopFile)
+
+    if StreamPID {
+        loop 15 {                 ; up to ~1.5 s for a graceful exit
+            if !ProcessExist(StreamPID)
+                return
+            Sleep(100)
+        }
+        try ProcessClose(StreamPID)   ; force-kill if it ignored the stop flag
+    }
+}
+
 ; ── Tray icon reflects live speech detection ─────────────────────
 StreamIconPoll() {
     global StreamActive, StreamStatusFile, StreamIconState
@@ -166,8 +197,7 @@ StreamIconPoll() {
 }
 
 StreamPoll(force := false) {
-    global StreamActive, StreamOutFile, StreamLinesDone
-    global StreamHwnd, StreamCtrl, StreamPID
+    global StreamActive, StreamOutFile, StreamLinesDone, StreamPID, InsertMode
 
     if !StreamActive && !force
         return
@@ -198,29 +228,29 @@ StreamPoll(force := false) {
         newLines.Push(lines[StreamLinesDone + A_Index])
     StreamLinesDone := lines.Length
 
-    ; Restore focus to the original text field
-    if StreamHwnd {
-        try {
-            DllCall("SetForegroundWindow", "Ptr", StreamHwnd)
-            WinActivate("ahk_id " StreamHwnd)
-            WinWaitActive("ahk_id " StreamHwnd,, 1)
-            if StreamCtrl
-                ControlFocus(StreamCtrl, "ahk_id " StreamHwnd)
-        }
-    }
-    Sleep(60)
+    ; Paste into whichever window currently has focus, so dictation follows
+    ; the user across applications instead of snapping back to the original.
 
-    ; Type each new phrase via clipboard (handles RTL correctly)
+    ; Insert each new phrase using the configured method.
     for line in newLines {
         if !line
             continue
-        A_Clipboard := line " "
-        ClipWait(1)
-        BlockInput("SendAndMouse")
-        Send("^v")
-        Sleep(60)
-        BlockInput("Off")
-        Sleep(30)
+        if (InsertMode = "type") {
+            ; Direct Unicode typing — never touches the clipboard.
+            BlockInput("SendAndMouse")
+            SendText(line " ")
+            BlockInput("Off")
+            Sleep(25)
+        } else {
+            ; Clipboard paste — most reliable across apps (handles RTL well).
+            A_Clipboard := line " "
+            ClipWait(1)
+            BlockInput("SendAndMouse")
+            Send("^v")
+            Sleep(40)
+            BlockInput("Off")
+            Sleep(15)
+        }
     }
 }
 
@@ -243,12 +273,26 @@ OpenSettings(*) {
     g.BackColor := "FFFFFF"
     SettingsWin := g
 
-    ; ── Language ──
-    g.Add("Text",, "زبان:")
-    g.SetFont("s8 c666666")
-    g.Add("Text", "w416 +Wrap", "زبان گفتار جهت پردازش دقیق (پیشنهاد: فارسی)")
-    g.SetFont("s10 cDefault")
-    ddl := g.Add("DropDownList", "w416 vLangDDL", LangNames)
+    ; Compact single-line rows: short label on the right, small field on the
+    ; left. Full help text shows on hover (see HoverCheck), keeping the window
+    ; short and uncluttered.
+
+    ; Running y-cursor: each control advances yy, so inserting a field later
+    ; doesn't require recomputing every coordinate below it.
+    yy := 12
+
+    ; ── Header ──
+    g.SetFont("s13 bold c127C71", "Segoe UI")
+    g.Add("Text", "x14 y" yy " w392 Center", "Voice-to-Text")
+    g.SetFont("s9 norm c888888", "Segoe UI")
+    g.Add("Text", "x14 y" (yy + 28) " w392 Center", "تنظیمات تبدیل گفتار به متن")
+    g.SetFont("s10 norm c222222", "Segoe UI")
+    yy += 60
+
+    ; ── Section: Language ──
+    SectionHead(g, "زبان", yy)
+    yy += 28
+    ddl := g.Add("DropDownList", "x14 y" yy " w392 vLangDDL", LangNames)
     for i, code in LangCodes {
         if (code = Lang) {
             ddl.Choose(i)
@@ -257,58 +301,59 @@ OpenSettings(*) {
     }
     if (ddl.Value = 0)
         ddl.Choose(1)
+    yy += 38
+    SettingsDivider(g, yy)
+    yy += 16
 
-    ; ── Timeout ──
-    g.Add("Text", "y+12", "زمان انتظار برای شروع صحبت (ثانیه):")
-    g.SetFont("s8 c666666")
-    g.Add("Text", "w416 +Wrap", "حداکثر زمان معطلی برای شروع صحبت قبل از لغو خودکار ضبط.`n۰ = نامحدود؛ تا فشردن دوبارهٔ Alt+Q مدام گوش می‌دهد.")
-    g.SetFont("s10 cDefault")
-    g.Add("Edit", "w416 vTimeoutEdit", TimeoutSec)
+    ; ── Section: Text insertion method ──
+    SectionHead(g, "روش درج متن", yy)
+    yy += 28
+    insDdl := g.Add("DropDownList", "x14 y" yy " w392 vInsertModeDDL", ["کپی/پیست (مطمئن‌تر)", "تایپ مستقیم (بدون درگیری کلیپ‌بورد)"])
+    insDdl.Choose((InsertMode = "type") ? 2 : 1)
+    yy += 38
+    SettingsDivider(g, yy)
+    yy += 16
 
-    ; ── Phrase limit ──
-    g.Add("Text", "y+12", "حداکثر مدت ضبط یک جمله (ثانیه):")
-    g.SetFont("s8 c666666")
-    g.Add("Text", "w416 +Wrap", "جملات طولانی به بخش‌های کوچکتری با این طول شکسته و تایپ می‌شوند.")
-    g.SetFont("s10 cDefault")
-    g.Add("Edit", "w416 vPhraseEdit", PhraseLimit)
+    ; ── Section: Speech timing ──
+    SectionHead(g, "زمان‌بندی گفتار", yy)
+    yy += 28
+    SettingsRow(g, "TimeoutEdit", "TimeoutLbl", "زمان انتظار شروع صحبت  (۰ = نامحدود)", TimeoutSec, yy)
+    yy += 32
+    SettingsRow(g, "PhraseEdit", "PhraseLbl", "حداکثر مدت یک جمله (ثانیه)", PhraseLimit, yy)
+    yy += 32
+    SettingsRow(g, "PauseEdit", "PauseLbl", "مکث = پایان جمله (ثانیه)", PauseThreshold, yy)
+    yy += 32
+    SettingsDivider(g, yy)
+    yy += 16
 
-    ; ── Pause threshold ──
-    g.Add("Text", "y+12", "مکث = پایان جمله (ثانیه):")
-    g.SetFont("s8 c666666")
-    g.Add("Text", "w416 +Wrap", "مدت زمان سکوت شما که به معنی اتمام جمله و درج فوری آن در متن است.")
-    g.SetFont("s10 cDefault")
-    g.Add("Edit", "w416 vPauseEdit", PauseThreshold)
+    ; ── Section: Audio ──
+    SectionHead(g, "صدا و میکروفون", yy)
+    yy += 28
+    SettingsRow(g, "BufferEdit", "BufferLbl", "بافر صوتی (ثانیه)", BufferSec, yy)
+    yy += 32
+    g.Add("Edit", "x14 y" yy " w90 Right vEnergyEdit", EnergyLevel)
+    g.Add("Button", "x110 y" (yy - 1) " w56 h25 vTestBtn", "تست").OnEvent("Click", TestMic)
+    g.Add("Text", "x176 y" (yy + 4) " w230 Right vEnergyLbl", "حساسیت میکروفون")
+    yy += 36
+    SettingsDivider(g, yy)
+    yy += 16
 
-    ; ── Buffer duration ──
-    g.Add("Text", "y+12", "بافر صوتی (ثانیه):")
-    g.SetFont("s8 c666666")
-    g.Add("Text", "w416 +Wrap", "ذخیره صدا قبل/بعد گفتار جهت جلوگیری از قطع حروف ابتدایی و انتهایی.")
-    g.SetFont("s10 cDefault")
-    g.Add("Edit", "w416 vBufferEdit", BufferSec)
+    ; ── Section: Browser exclusions ──
+    SectionHead(g, "غیرفعال کردن Alt + Q در مرورگرها", yy)
+    yy += 30
+    g.Add("CheckBox", "x14 y" yy " w70 vExcludeChromeChk", "Chrome").Value := (ExcludeChrome = "1") ? 1 : 0
+    g.Add("CheckBox", "x+6 yp w58 vExcludeEdgeChk", "Edge").Value := (ExcludeEdge = "1") ? 1 : 0
+    g.Add("CheckBox", "x+6 yp w70 vExcludeFirefoxChk", "Firefox").Value := (ExcludeFirefox = "1") ? 1 : 0
+    g.Add("CheckBox", "x+6 yp w62 vExcludeBraveChk", "Brave").Value := (ExcludeBrave = "1") ? 1 : 0
+    g.Add("CheckBox", "x+6 yp w62 vExcludeOperaChk", "Opera").Value := (ExcludeOpera = "1") ? 1 : 0
+    yy += 36
 
-    ; ── Energy threshold ──
-    g.Add("Text", "y+12", "حساسیت میکروفون:")
-    g.SetFont("s8 c666666")
-    g.Add("Text", "w416 +Wrap", "کمتر = حساس‌تر. مقادیر نویز محیط را فیلتر می‌کند (پیشنهاد با دکمه تست).")
-    g.SetFont("s10 cDefault")
-    g.Add("Edit", "xm w330 vEnergyEdit", EnergyLevel)
-    g.Add("Button", "x+6 yp w80 vTestBtn", "تست").OnEvent("Click", TestMic)
-
-    ; ── Browser exclusions ──
-    g.Add("GroupBox", "y+12 w416 h60", "غیرفعال کردن میانبر (Alt + Q) در مرورگرهای:")
-    g.Add("CheckBox", "xp+15 yp+22 w65 vExcludeChromeChk", "Chrome").Value := (ExcludeChrome = "1") ? 1 : 0
-    g.Add("CheckBox", "x+5 w60 vExcludeEdgeChk", "Edge").Value := (ExcludeEdge = "1") ? 1 : 0
-    g.Add("CheckBox", "x+5 w70 vExcludeFirefoxChk", "Firefox").Value := (ExcludeFirefox = "1") ? 1 : 0
-    g.Add("CheckBox", "x+5 w60 vExcludeBraveChk", "Brave").Value := (ExcludeBrave = "1") ? 1 : 0
-    g.Add("CheckBox", "x+5 w60 vExcludeOperaChk", "Opera").Value := (ExcludeOpera = "1") ? 1 : 0
-
-    ; ── Hotkey reminder ──
-    g.SetFont("s8 italic cGray")
-    g.Add("Text", "xm y+20 w416 Center", "Alt + Q  برای دیکته")
-    g.SetFont("s10 norm", "Segoe UI")
-
-    ; ── Save button ──
-    g.Add("Button", "xm y+12 w416 Default", "ذخیره").OnEvent("Click", SaveSettings)
+    ; ── Footer ──
+    g.SetFont("s8 italic c999999", "Segoe UI")
+    g.Add("Text", "x14 y" yy " w392 Center", "Alt + Q  برای شروع / توقف دیکته")
+    g.SetFont("s10 norm cDefault", "Segoe UI")
+    yy += 24
+    g.Add("Button", "x14 y" yy " w392 h34 Default", "ذخیره").OnEvent("Click", SaveSettings)
 
     ; Start hover-tooltip timer
     HoverActive := true
@@ -317,6 +362,22 @@ OpenSettings(*) {
 
     g.OnEvent("Close", (*) => CloseSettings(g))
     g.Show()
+}
+
+; ── Settings layout helpers ─────────────────────────────────────
+SectionHead(g, text, y) {
+    g.SetFont("s10 bold c127C71", "Segoe UI")
+    g.Add("Text", "x14 y" y " w392 Right", text)
+    g.SetFont("s10 norm c222222", "Segoe UI")
+}
+
+SettingsDivider(g, y) {
+    g.Add("Text", "x14 y" y " w392 h1 +0x10")
+}
+
+SettingsRow(g, editName, lblName, labelText, value, y) {
+    g.Add("Edit", "x14 y" y " w90 Right v" editName, value)
+    g.Add("Text", "x112 y" (y + 4) " w294 Right v" lblName, labelText)
 }
 
 CloseSettings(g) {
@@ -335,7 +396,7 @@ HoverCheck(*) {
     if !HoverActive
         return
 
-    MouseGetPos(,, &wHwnd, &cHwnd)
+    MouseGetPos(,, &wHwnd, &cHwnd, 2)   ; flag 2 → cHwnd is the control's HWND
 
     try winObj := GuiFromHwnd(wHwnd)
     catch
@@ -362,6 +423,7 @@ HoverCheck(*) {
 
     tips := Map(
         "LangDDL",     "زبان گفتاری که می‌خواهید به متن تبدیل شود را انتخاب کنید.`nپشتیبانی از زبان‌های مختلف از جمله فارسی (fa-IR)، انگلیسی (en-US)، عربی و غیره.`nانتخاب زبان صحیح، دقت تشخیص را به شدت افزایش می‌دهد.",
+        "InsertModeDDL", "روش درج متنِ تشخیص‌داده‌شده در برنامهٔ فعال.`n`n- کپی/پیست: متن از طریق کلیپ‌بورد (Ctrl+V) چسبانده می‌شود. مطمئن‌تر و سریع‌تر و سازگار با اکثر برنامه‌ها، ولی محتوای کلیپ‌بورد شما را بازنویسی می‌کند.`n- تایپ مستقیم: متن کاراکتر‌به‌کاراکتر تایپ می‌شود و کلیپ‌بورد دست‌نخورده می‌ماند، ولی ممکن است در بعضی برنامه‌ها یا با حروف چسبانِ فارسی دقت کمتری داشته باشد.`n`nاگر مشکلی دیدید به حالت کپی/پیست برگردید.",
         "TimeoutEdit", "حداکثر زمانی (به ثانیه) که برنامه پس از فعال شدن (Alt+Q) منتظر می‌ماند تا شما شروع به صحبت کنید.`nاگر در این مدت هیچ صدایی دریافت نشود، ضبط خودکار متوقف می‌شود تا منابع سیستم مصرف نشوند.`nپیشنهاد: ۵ تا ۱۰ ثانیه.",
         "PhraseEdit",  "حداکثر مدت زمان ضبط مداوم یک جمله (به ثانیه).`nبرنامه قبل از رسیدن به این محدودیت، صحبت‌های شما را پردازش و تایپ کرده و سپس بدون وقفه جمله جدیدی را آغاز می‌کند.`nپیشنهاد: ۳۰ ثانیه.",
         "PauseEdit",   "میزان مکث و سکوت شما (به ثانیه) که برنامه آن را به عنوان پایان جمله تلقی می‌کند.`nپس از این مکث، جمله بلافاصله تایپ می‌شود.`n- مقادیر کمتر (مثلا ۱.۰): درج سریع‌تر متن.`n- مقادیر بیشتر (مثلا ۲.۰): فرصت بیشتر برای مکث‌های طبیعی حین صحبت.`nپیشنهاد: ۱.۵ تا ۲.۵ ثانیه.",
@@ -370,8 +432,13 @@ HoverCheck(*) {
         "TestBtn",     "میکروفون را به مدت ۳ ثانیه تست می‌کند و میزان نویز محیط و قدرت صدای شما را نمایش داده و مقدار مناسب حساسیت را پیشنهاد می‌دهد."
     )
 
-    if tips.Has(name)
-        ToolTip(tips[name])
+    ; Labels share their field's tip (PauseLbl → PauseEdit, …)
+    key := name
+    if (StrLen(key) > 3 && SubStr(key, -3) = "Lbl")
+        key := SubStr(key, 1, StrLen(key) - 3) "Edit"
+
+    if tips.Has(key)
+        ToolTip(tips[key])
     else
         ToolTip()
 }
@@ -426,15 +493,16 @@ TestMic(btn, *) {
 ; ══════════════════════════════════════════════════════════════════
 SaveSettings(btn, *) {
     global SettingsWin, Lang, TimeoutSec, PhraseLimit, BufferSec
-    global PauseThreshold, EnergyLevel, CfgFile, LangCodes
+    global PauseThreshold, EnergyLevel, CfgFile, LangCodes, InsertMode
     global ExcludeChrome, ExcludeEdge, ExcludeFirefox, ExcludeBrave, ExcludeOpera
 
     g := btn.Gui
 
-    ; Read DDL index before Submit hides the controls
+    ; Read DDL indexes before Submit hides the controls
     idx := g["LangDDL"].Value
     if (idx > 0 && idx <= LangCodes.Length)
         Lang := LangCodes[idx]
+    InsertMode := (g["InsertModeDDL"].Value = 2) ? "type" : "paste"
 
     saved := g.Submit()
 
@@ -468,6 +536,7 @@ SaveSettings(btn, *) {
     IniWrite(PauseThreshold, CfgFile, "General", "PauseThreshold")
     IniWrite(BufferSec,      CfgFile, "General", "Buffer")
     IniWrite(EnergyLevel,    CfgFile, "General", "EnergyLevel")
+    IniWrite(InsertMode,     CfgFile, "General", "InsertMode")
     IniWrite(ExcludeChrome,  CfgFile, "General", "ExcludeChrome")
     IniWrite(ExcludeEdge,    CfgFile, "General", "ExcludeEdge")
     IniWrite(ExcludeFirefox, CfgFile, "General", "ExcludeFirefox")
