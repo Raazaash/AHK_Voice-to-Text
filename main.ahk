@@ -57,8 +57,8 @@ A_TrayMenu.Add("تنظیمات (Settings)", OpenSettings)
 A_TrayMenu.Add("تاریخچه (History)", ShowHistory)
 A_TrayMenu.Add()
 A_TrayMenu.Add("خروج (Exit)", (*) => ExitApp())
-A_TrayMenu.Default := "تنظیمات (Settings)"
-A_TrayMenu.ClickCount := 1        ; single left-click opens Settings
+A_TrayMenu.Default := "تاریخچه (History)"
+A_TrayMenu.ClickCount := 1        ; single left-click opens History
 
 ; Ensure the Python recorder never outlives this script (Exit / reload / crash),
 ; otherwise it keeps holding the microphone as an orphan process.
