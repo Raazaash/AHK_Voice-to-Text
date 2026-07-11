@@ -5,6 +5,10 @@ Output is one line:  min:<N>|avg:<N>|max:<N>|ambient:<N>
 """
 import sys
 import time
+import warnings
+
+warnings.filterwarnings("ignore", category=DeprecationWarning)
+
 import audioop
 
 try:
@@ -24,7 +28,8 @@ try:
         format=FORMAT, channels=CHANNELS, rate=RATE,
         input=True, frames_per_buffer=CHUNK
     )
-except Exception:
+except Exception as e:
+    print(f"Error: Could not open microphone stream. ({e})")
     p.terminate()
     sys.exit(1)
 

@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+voice_profile.pkl
+dictation_error.log
+history.txt
+settings.ini
+vtt_train_out.txt
+vtt_test_voice_out.txt
+vtt_mic_test.txt

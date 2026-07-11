@@ -30,18 +30,23 @@ except ImportError:
     sys.exit(1)
 
 
+_last_status = None
+
 def set_status(status_flag, speaking):
-    if not status_flag:
+    global _last_status
+    if not status_flag or _last_status == speaking:
         return
     try:
         with open(status_flag, "w", encoding="utf-8") as f:
             f.write("1" if speaking else "0")
+        _last_status = speaking
     except Exception:
         pass
 
 
 def listen_interruptible(recognizer, source, stop_flag, timeout=None,
-                         phrase_time_limit=None, status_flag=None):
+                         phrase_time_limit=None, status_flag=None,
+                         gmm_model=None, gmm_threshold=None):
     assert isinstance(source, sr.AudioSource), "Source must be an audio source"
     assert source.stream is not None, "Audio source must be entered before listening"
 
@@ -62,8 +67,9 @@ def listen_interruptible(recognizer, source, stop_flag, timeout=None,
             raise sr.WaitTimeoutError("listening timed out while waiting for phrase to start")
         try:
             buffer = source.stream.read(source.CHUNK)
-        except Exception:
-            return None
+        except Exception as e:
+            logging.error(f"Stream read failed: {e}")
+            raise  # Let it crash so main loop can catch it and exit cleanly
         if len(buffer) == 0:
             break
         frames.append(buffer)
@@ -91,8 +97,9 @@ def listen_interruptible(recognizer, source, stop_flag, timeout=None,
             break
         try:
             buffer = source.stream.read(source.CHUNK)
-        except Exception:
-            break
+        except Exception as e:
+            logging.error(f"Stream read failed: {e}")
+            raise
         if len(buffer) == 0:
             break
         frames.append(buffer)
@@ -116,7 +123,46 @@ def listen_interruptible(recognizer, source, stop_flag, timeout=None,
 
     phrase_count -= pause_count
     if phrase_count >= phrase_buffer_count or (stopped_by_flag and len(frames) > 0):
-        return sr.AudioData(b"".join(frames), source.SAMPLE_RATE, source.SAMPLE_WIDTH)
+        raw_audio = b"".join(frames)
+        
+        if gmm_model is not None and gmm_threshold is not None:
+            try:
+                from python_speech_features import mfcc
+                import numpy as np
+                
+                # Filter silence from raw_audio to match training
+                chunk_size = int(source.SAMPLE_RATE * 0.064) # ~1024 frames at 16kHz
+                bytes_per_chunk = chunk_size * source.SAMPLE_WIDTH
+                speech_bytes = bytearray()
+                
+                for i in range(0, len(raw_audio), bytes_per_chunk):
+                    chunk = raw_audio[i:i+bytes_per_chunk]
+                    if len(chunk) < source.SAMPLE_WIDTH:
+                        continue
+                        
+                    # Calculate RMS energy directly via numpy
+                    chunk_np = np.frombuffer(chunk, dtype=np.int16)
+                    chunk_np_float = chunk_np.astype(np.float32)
+                    energy = np.sqrt(np.mean(chunk_np_float**2))
+                    
+                    if energy > recognizer.energy_threshold:
+                        speech_bytes.extend(chunk)
+
+                if len(speech_bytes) < bytes_per_chunk:
+                    return None  # No significant speech found, skip it
+
+                audio_data = np.frombuffer(speech_bytes, dtype=np.int16)
+                features = mfcc(audio_data, samplerate=source.SAMPLE_RATE, numcep=13, nfilt=26, nfft=512)
+                scores = gmm_model.score_samples(features)
+                avg_score = np.mean(scores)
+                
+                logging.info(f"Voice filter score: {avg_score:.2f} (Threshold: {gmm_threshold:.2f})")
+                if avg_score < gmm_threshold:
+                    return None  # Discard as background noise/other speaker
+            except Exception as e:
+                logging.error(f"Voice filter error: {e}")
+
+        return sr.AudioData(raw_audio, source.SAMPLE_RATE, source.SAMPLE_WIDTH)
     return None
 
 
@@ -130,7 +176,9 @@ def main():
     parser.add_argument("--energy-threshold", type=float, default=300)
     parser.add_argument("--buffer",           type=float, default=0.8)
     parser.add_argument("--timeout",          type=float, default=None)
+    parser.add_argument("--idle-timeout",     type=float, default=0.0)
     parser.add_argument("--phrase-limit",     type=float, default=30.0)
+    parser.add_argument("--voice-filter",     type=str, default="0")
     args = parser.parse_args()
 
     recognizer = sr.Recognizer()
@@ -141,6 +189,21 @@ def main():
     recognizer.phrase_threshold         = 0.2
     recognizer.energy_threshold         = args.energy_threshold
     recognizer.dynamic_energy_threshold = False
+
+    gmm_model = None
+    gmm_threshold = None
+    if args.voice_filter == "1":
+        import pickle
+        model_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "voice_profile.pkl")
+        if os.path.exists(model_path):
+            try:
+                with open(model_path, "rb") as f:
+                    data = pickle.load(f)
+                    gmm_model = data["gmm"]
+                    gmm_threshold = data["threshold"]
+                logging.info(f"Loaded voice filter profile (Threshold: {gmm_threshold:.2f})")
+            except Exception as e:
+                logging.error(f"Failed to load voice filter: {e}")
 
     # Recognition runs in a worker thread so the capture loop never stalls on
     # the network call. A blocking recognize_google here would deafen the mic
@@ -160,6 +223,11 @@ def main():
                         f.flush()
             except sr.UnknownValueError:
                 pass   # nothing intelligible in this phrase — normal, not logged
+            except sr.RequestError as e:
+                logging.error(f"Google API request failed: {e}")
+                with open(args.output, "a", encoding="utf-8") as f:
+                    f.write("[خطای اتصال به سرور - لطفاً اینترنت خود را بررسی کنید]\n")
+                    f.flush()
             except Exception:
                 logging.exception("recognition failed")
 
@@ -171,19 +239,30 @@ def main():
 
     try:
         with sr.Microphone() as source:
-            recognizer.adjust_for_ambient_noise(source, duration=0.5)
+            # We don't use adjust_for_ambient_noise because it overwrites the user's explicit
+            # energy_threshold. The user sets sensitivity manually in the UI.
 
+            first_phrase = True
             while not os.path.exists(args.stop_flag):
                 try:
+                    if first_phrase:
+                        current_timeout = args.timeout if args.timeout is not None and args.timeout > 0 else None
+                    else:
+                        current_timeout = args.idle_timeout if args.idle_timeout > 0 else None
+                        
                     audio = listen_interruptible(
                         recognizer,
                         source,
                         args.stop_flag,
-                        timeout=args.timeout,
+                        timeout=current_timeout,
                         phrase_time_limit=args.phrase_limit,
-                        status_flag=args.status_flag
+                        status_flag=args.status_flag,
+                        gmm_model=gmm_model,
+                        gmm_threshold=gmm_threshold
                     )
+                    first_phrase = False
                 except sr.WaitTimeoutError:
+                    # Timeout exceeded (initial or idle). Stop dictation.
                     break
 
                 if not audio:
