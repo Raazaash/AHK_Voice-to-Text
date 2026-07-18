@@ -1,0 +1,6 @@
+speech_recognition
+sherpa-onnx
+numpy
+scikit-learn
+python_speech_features
+pyaudio

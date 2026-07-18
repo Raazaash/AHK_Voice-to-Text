@@ -1,0 +1,40 @@
+[General]
+; Language code for online mode (Google Speech Recognition). E.g., fa-IR, en-US.
+Language=fa-IR
+
+; Timeout in seconds for listening to a phrase.
+Timeout=20
+
+; Maximum duration in seconds for a single phrase.
+PhraseLimit=10
+
+; Silence duration threshold in seconds to detect the end of a phrase.
+PauseThreshold=0.8
+
+; Minimum energy level (volume) required to detect speech.
+EnergyLevel=200
+
+; Dynamic energy threshold adjustment (0 or 1).
+DynamicEnergy=0
+
+; Size of the audio buffer in seconds.
+Buffer=1.0
+
+; Exclude specific browsers from typing/pasting (1 to exclude, 0 to allow).
+ExcludeChrome=1
+ExcludeEdge=0
+ExcludeFirefox=0
+ExcludeBrave=0
+ExcludeOpera=0
+
+; Method to insert text: "paste" (via clipboard) or "type" (simulated keystrokes).
+InsertMode=paste
+
+; Enable voice filter using GMM speaker identification (0 to disable, 1 to enable).
+VoiceFilter=1
+
+; Idle timeout in seconds before closing the streaming process if no speech is detected.
+IdleTimeout=10
+
+; Mode of operation: 0 for Online (Google Speech API), 1 for Offline (Sherpa-ONNX local model).
+OfflineMode=0

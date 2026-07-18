@@ -7,3 +7,7 @@ settings.ini
 vtt_train_out.txt
 vtt_test_voice_out.txt
 vtt_mic_test.txt
+.agents/
+.agents
+.agent
+
