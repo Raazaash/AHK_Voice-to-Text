@@ -166,6 +166,30 @@ def listen_interruptible(recognizer, source, stop_flag, timeout=None,
     return None
 
 
+def init_sherpa_recognizer(model_dir):
+    import sherpa_onnx
+    
+    model_path = os.path.join(model_dir, "model.onnx")
+    tokens_path = os.path.join(model_dir, "tokens.txt")
+    
+    if not os.path.exists(model_path) or not os.path.exists(tokens_path):
+        raise FileNotFoundError(f"Model files not found in {model_dir}")
+        
+    config = sherpa_onnx.OnlineRecognizerConfig(
+        ctc=sherpa_onnx.OnlineCtcModelConfig(
+            model=model_path,
+        ),
+        tokens=tokens_path,
+        num_threads=2,
+        sample_rate=16000,
+        feature_extractor=sherpa_onnx.OnlineFeatureExtractorConfig(
+            sampling_rate=16000,
+            feature_dim=80
+        ),
+    )
+    return sherpa_onnx.OnlineRecognizer(config)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output",           required=True)
@@ -179,6 +203,7 @@ def main():
     parser.add_argument("--idle-timeout",     type=float, default=0.0)
     parser.add_argument("--phrase-limit",     type=float, default=30.0)
     parser.add_argument("--voice-filter",     type=str, default="0")
+    parser.add_argument("--offline-mode",     type=str, default="0")
     args = parser.parse_args()
 
     recognizer = sr.Recognizer()
@@ -205,18 +230,54 @@ def main():
             except Exception as e:
                 logging.error(f"Failed to load voice filter: {e}")
 
+    offline_recognizer = None
+    if args.offline_mode == "1":
+        model_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "shenava-rizeh")
+        try:
+            offline_recognizer = init_sherpa_recognizer(model_dir)
+            logging.info("Offline Sherpa-ONNX model loaded successfully.")
+        except Exception as e:
+            logging.error(f"Failed to load offline model: {e}")
+            # Fall back to online mode
+            args.offline_mode = "0"
+
     # Recognition runs in a worker thread so the capture loop never stalls on
     # the network call. A blocking recognize_google here would deafen the mic
     # for the call's duration and drop the start of the next phrase.
     recog_queue = queue.Queue()
 
     def recognition_worker():
+        import numpy as np
         while True:
             audio = recog_queue.get()
             if audio is None:   # shutdown sentinel
                 break
             try:
-                text = recognizer.recognize_google(audio, language=args.lang)
+                if args.offline_mode == "1" and offline_recognizer is not None:
+                    pcm_bytes = audio.get_raw_data(convert_rate=16000, convert_width=2)
+                    samples = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+                    
+                    stream = offline_recognizer.create_stream()
+                    stream.accept_waveform(16000, samples)
+                    stream.input_finished()
+                    
+                    while offline_recognizer.is_ready(stream):
+                        offline_recognizer.decode_stream(stream)
+                    text = offline_recognizer.get_result(stream).text.strip()
+                    
+                    try:
+                        import importlib.util
+                        itn_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "shenava-rizeh", "persian_itn.py")
+                        if os.path.exists(itn_path):
+                            spec = importlib.util.spec_from_file_location("persian_itn", itn_path)
+                            persian_itn = importlib.util.module_from_spec(spec)
+                            spec.loader.exec_module(persian_itn)
+                            text = persian_itn.text_to_digit(text)
+                    except Exception as e:
+                        logging.error(f"Failed to apply ITN: {e}")
+                else:
+                    text = recognizer.recognize_google(audio, language=args.lang)
+                    
                 if text:
                     with open(args.output, "a", encoding="utf-8") as f:
                         f.write(text + "\n")

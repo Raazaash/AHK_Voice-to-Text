@@ -7,6 +7,7 @@ Persistent
 ; ══════════════════════════════════════════════════════════════════
 global CfgFile        := A_ScriptDir "\settings.ini"
 global Lang           := IniRead(CfgFile, "General", "Language",       "fa-IR")
+global OfflineMode    := IniRead(CfgFile, "General", "OfflineMode",    "0")
 global TimeoutSec     := IniRead(CfgFile, "General", "Timeout",        "8")
 global IdleTimeoutSec := IniRead(CfgFile, "General", "IdleTimeout",    "0")
 global PhraseLimit    := IniRead(CfgFile, "General", "PhraseLimit",    "30")
@@ -88,7 +89,7 @@ StartStreaming() {
     global StreamOutFile, StreamStopFile
     global StreamStatusFile, StreamIconState
     global Lang, PauseThreshold, EnergyLevel, BufferSec
-    global TimeoutSec, PhraseLimit
+    global TimeoutSec, PhraseLimit, OfflineMode
 
     ; Clean slate
     try FileDelete(StreamOutFile)
@@ -111,7 +112,8 @@ StartStreaming() {
             . ' --timeout '          TimeoutSec
             . ' --idle-timeout '     IdleTimeoutSec
             . ' --phrase-limit '     PhraseLimit
-            . ' --voice-filter '     VoiceFilter,
+            . ' --voice-filter '     VoiceFilter
+            . ' --offline-mode '     OfflineMode,
             A_ScriptDir, "Hide", &StreamPID)
     } catch Error {
         MsgBox("خطا: پایتون (pythonw) در سیستم شما پیدا نشد.`nلطفاً مطمئن شوید که پایتون نصب است و تیک 'Add to PATH' را در هنگام نصب زده‌اید.", "خطای پیش‌نیاز", "IconX")
@@ -288,7 +290,7 @@ StreamPoll(force := false) {
 ;  Settings GUI
 ; ══════════════════════════════════════════════════════════════════
 OpenSettings(*) {
-    global SettingsWin, HoverActive, HoverLast, StreamActive
+    global SettingsWin, HoverActive, HoverLast, StreamActive, OfflineMode
     
     if StreamActive {
         MsgBox("لطفاً ابتدا ضبط صدا را متوقف کنید (با زدن کلید میانبر Alt+Q)، سپس وارد تنظیمات شوید.", "توجه", "Iconi")
@@ -325,9 +327,9 @@ OpenSettings(*) {
     yy += 60
 
     ; ── Section: Language ──
-    SectionHead(g, "زبان", yy)
+    SectionHead(g, "زبان و حالت تشخیص گفتار", yy)
     yy += 28
-    ddl := g.Add("DropDownList", "x14 y" yy " w392 vLangDDL", LangNames)
+    ddl := g.Add("DropDownList", "x14 y" yy " w230 vLangDDL", LangNames)
     for i, code in LangCodes {
         if (code = Lang) {
             ddl.Choose(i)
@@ -336,6 +338,7 @@ OpenSettings(*) {
     }
     if (ddl.Value = 0)
         ddl.Choose(1)
+    OfflineChk := g.Add("Checkbox", "x254 y" (yy+2) " w152 Right vOfflineChk Checked" OfflineMode, "حالت آفلاین (فارسی)")
     yy += 38
     SettingsDivider(g, yy)
     yy += 16
@@ -558,9 +561,10 @@ TrainVoiceProfile(ctrl, *) {
     global EnergyLevel, SettingsWin
     
     SettingsWin.Opt("+Disabled")
+    SettingsWin.Opt("+OwnDialogs")
     ctrl.Enabled := false
     
-    trainGui := Gui("+AlwaysOnTop -MaximizeBox -MinimizeBox Owner" SettingsWin.Hwnd, "آموزش صدای شما")
+    trainGui := Gui("+AlwaysOnTop -MaximizeBox -MinimizeBox +Owner" SettingsWin.Hwnd, "آموزش صدای شما")
     trainGui.SetFont("s10", "Segoe UI")
     
     trainGui.Add("Text", "w280 Center x10 y15", "لطفاً در میکروفون صحبت کنید (مثلاً متنی را بخوانید).")
@@ -637,6 +641,7 @@ TrainVoiceProfile(ctrl, *) {
 
 TestVoiceProfile(ctrl, *) {
     global SettingsWin
+    SettingsWin.Opt("+OwnDialogs")
     
     if !FileExist(A_ScriptDir "\voice_profile.pkl") {
         MsgBox("پروفایل صوتی پیدا نشد! لطفاً ابتدا روی دکمه «آموزش صدا» کلیک کنید.", "خطا", "IconX")
@@ -646,7 +651,7 @@ TestVoiceProfile(ctrl, *) {
     SettingsWin.Opt("+Disabled")
     ctrl.Enabled := false
     
-    testGui := Gui("+AlwaysOnTop -MaximizeBox -MinimizeBox Owner" SettingsWin.Hwnd, "تست فیلتر هوشمند")
+    testGui := Gui("+AlwaysOnTop -MaximizeBox -MinimizeBox +Owner" SettingsWin.Hwnd, "تست فیلتر هوشمند")
     testGui.SetFont("s10", "Segoe UI")
     testGui.Add("Text", "w280 Center x10 y15", "لطفاً چند ثانیه صحبت کنید تا تطابق آن بررسی شود.")
     lblTime := testGui.Add("Text", "w280 Center cBlue y+15 x10", "در حال گوش دادن (لطفاً صحبت کنید)...")
@@ -695,7 +700,7 @@ TestVoiceProfile(ctrl, *) {
     if percent < 0
         percent := 0
         
-    resGui := Gui("+AlwaysOnTop -MaximizeBox -MinimizeBox Owner" SettingsWin.Hwnd, "نتیجه تست فیلتر صدا")
+    resGui := Gui("+AlwaysOnTop -MaximizeBox -MinimizeBox +Owner" SettingsWin.Hwnd, "نتیجه تست فیلتر صدا")
     resGui.BackColor := "FFFFFF"
     
     if match = "1" {
@@ -733,11 +738,12 @@ TestVoiceProfile(ctrl, *) {
 ;  Save Settings
 ; ══════════════════════════════════════════════════════════════════
 SaveSettings(btn, *) {
-    global SettingsWin, Lang, TimeoutSec, IdleTimeoutSec, PhraseLimit, BufferSec
+    global SettingsWin, Lang, TimeoutSec, IdleTimeoutSec, PhraseLimit, BufferSec, OfflineMode
     global PauseThreshold, EnergyLevel, CfgFile, LangCodes, InsertMode, VoiceFilter
     global ExcludeChrome, ExcludeEdge, ExcludeFirefox, ExcludeBrave, ExcludeOpera
 
     g := btn.Gui
+    g.Opt("+OwnDialogs")
     idx := g["LangDDL"].Value
     if (idx > 0 && idx <= LangCodes.Length)
         Lang := LangCodes[idx]
@@ -745,6 +751,7 @@ SaveSettings(btn, *) {
 
     saved := g.Submit()
     
+    OfflineMode    := saved.OfflineChk ? "1" : "0"
     TimeoutSec     := saved.TimeoutEdit
     IdleTimeoutSec := saved.IdleTimeoutEdit
     PhraseLimit    := saved.PhraseEdit
@@ -780,6 +787,7 @@ SaveSettings(btn, *) {
 
     ; Persist
     IniWrite(Lang,           CfgFile, "General", "Language")
+    IniWrite(OfflineMode,    CfgFile, "General", "OfflineMode")
     IniWrite(TimeoutSec,     CfgFile, "General", "Timeout")
     IniWrite(IdleTimeoutSec, CfgFile, "General", "IdleTimeout")
     IniWrite(PhraseLimit,    CfgFile, "General", "PhraseLimit")
