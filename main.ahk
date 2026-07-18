@@ -2,6 +2,10 @@
 #SingleInstance Force
 Persistent
 
+; Ensure necessary directories exist
+if !DirExist(A_ScriptDir "\data")
+    DirCreate(A_ScriptDir "\data")
+
 ; ══════════════════════════════════════════════════════════════════
 ;  Configuration  (persisted in settings.ini next to this script)
 ; ══════════════════════════════════════════════════════════════════
@@ -49,7 +53,7 @@ global LangCodes := ["fa-IR",    "en-US",    "ar-SA",   "tr-TR",
 ; ══════════════════════════════════════════════════════════════════
 A_IconTip := "Voice-to-Text  (Alt+Q)"
 
-iconPath := A_ScriptDir "\icon-off.ico"
+iconPath := A_ScriptDir "\assets\icon-off.ico"
 if FileExist(iconPath)
     TraySetIcon(iconPath)
 
@@ -101,7 +105,7 @@ StartStreaming() {
     ; Launch Python streaming process
     try {
         Run(
-            'pythonw "' A_ScriptDir '\dictation_stream.py"'
+            'pythonw "' A_ScriptDir '\src\dictation_stream.py"'
             . ' --output "'        StreamOutFile   '"'
             . ' --stop-flag "'     StreamStopFile  '"'
             . ' --status-flag "'   StreamStatusFile '"'
@@ -123,7 +127,7 @@ StartStreaming() {
     StreamActive := true
     A_IconTip := "در حال ضبط...  (Alt+Q برای توقف)"
     StreamIconState := "idle"
-    iconIdlePath := A_ScriptDir "\icon-idle.ico"
+    iconIdlePath := A_ScriptDir "\assets\icon-idle.ico"
     if FileExist(iconIdlePath)
         TraySetIcon(iconIdlePath, , true)
     SoundBeep(750, 200)
@@ -141,7 +145,7 @@ StopStreaming() {
 
     A_IconTip := "در حال پردازش جملات آخر..."
     StreamIconState := "stopping"
-    iconIdlePath := A_ScriptDir "\icon-idle.ico"
+    iconIdlePath := A_ScriptDir "\assets\icon-idle.ico"
     if FileExist(iconIdlePath)
         TraySetIcon(iconIdlePath, , true)
     SoundBeep(1000, 150)
@@ -194,7 +198,7 @@ StreamIconPoll() {
         return
 
     StreamIconState := desired
-    iconFile := A_ScriptDir "\icon-" desired ".ico"
+    iconFile := A_ScriptDir "\assets\icon-" desired ".ico"
     if FileExist(iconFile)
         TraySetIcon(iconFile, , true)
 }
@@ -221,7 +225,7 @@ StreamPoll(force := false) {
         
         A_IconTip := "Voice-to-Text  (Alt+Q)"
         StreamIconState := ""
-        iconOffPath := A_ScriptDir "\icon-off.ico"
+        iconOffPath := A_ScriptDir "\assets\icon-off.ico"
         if FileExist(iconOffPath)
             TraySetIcon(iconOffPath, , true)
             
@@ -516,7 +520,7 @@ TestMic(btn, *) {
     }
 
     RunWait(
-        A_ComSpec ' /c ""python" "' A_ScriptDir '\test_energy.py" > "' tempFile '" 2>&1"',
+        A_ComSpec ' /c ""python" "' A_ScriptDir '\scripts\test_energy.py" > "' tempFile '" 2>&1"',
         A_ScriptDir, "Hide")
 
     result := ""
@@ -579,7 +583,7 @@ TrainVoiceProfile(ctrl, *) {
     tempFile := A_Temp "\vtt_train_out.txt"
     try FileDelete(tempFile)
     
-    cmd := A_ComSpec ' /c ""python" "' A_ScriptDir '\train_voice.py" --energy-threshold ' EnergyLevel ' > "' tempFile '" 2>&1"'
+    cmd := A_ComSpec ' /c ""python" "' A_ScriptDir '\scripts\train_voice.py" --energy-threshold ' EnergyLevel ' > "' tempFile '" 2>&1"'
     Run(cmd, A_ScriptDir, "Hide", &TrainPID)
     
     fileObj := ""
@@ -643,7 +647,7 @@ TestVoiceProfile(ctrl, *) {
     global SettingsWin
     SettingsWin.Opt("+OwnDialogs")
     
-    if !FileExist(A_ScriptDir "\voice_profile.pkl") {
+    if !FileExist(A_ScriptDir "\data\voice_profile.pkl") {
         MsgBox("پروفایل صوتی پیدا نشد! لطفاً ابتدا روی دکمه «آموزش صدا» کلیک کنید.", "خطا", "IconX")
         return
     }
@@ -662,7 +666,7 @@ TestVoiceProfile(ctrl, *) {
     try FileDelete(tempFile)
     
     global EnergyLevel
-    cmd := A_ComSpec ' /c ""python" "' A_ScriptDir '\test_voice.py" --energy-threshold ' EnergyLevel ' > "' tempFile '" 2>&1"'
+    cmd := A_ComSpec ' /c ""python" "' A_ScriptDir '\scripts\test_voice.py" --energy-threshold ' EnergyLevel ' > "' tempFile '" 2>&1"'
     RunWait(cmd, A_ScriptDir, "Hide")
     
     testGui.Destroy()
@@ -760,7 +764,7 @@ SaveSettings(btn, *) {
     EnergyLevel    := saved.EnergyEdit
     VoiceFilter    := saved.VoiceFilterChk ? "1" : "0"
     
-    if VoiceFilter == "1" && !FileExist(A_ScriptDir "\voice_profile.pkl") {
+    if VoiceFilter == "1" && !FileExist(A_ScriptDir "\data\voice_profile.pkl") {
         MsgBox("شما فیلتر صدای مزاحم را فعال کرده‌اید اما هنوز سیستم صدای شما را نمی‌شناسد!`nلطفاً ابتدا روی دکمه «آموزش صدا» کلیک کنید.", "هشدار فیلتر صدا", "Icon!")
         VoiceFilter := "0"
     }
@@ -832,7 +836,7 @@ ShouldEnableHotkey() {
 ;  History
 ; ══════════════════════════════════════════════════════════════════
 AppendHistory(text) {
-    historyFile := A_ScriptDir "\history.txt"
+    historyFile := A_ScriptDir "\data\history.txt"
     lines := []
     if FileExist(historyFile)
         lines := StrSplit(Trim(FileRead(historyFile, "UTF-8")), "`n", "`r")
@@ -865,7 +869,7 @@ ShowHistory(*) {
     HistoryWin.SetFont("s10", "Segoe UI")
     HistoryWin.BackColor := "FFFFFF"
     
-    historyFile := A_ScriptDir "\history.txt"
+    historyFile := A_ScriptDir "\data\history.txt"
     histText := ""
     if FileExist(historyFile)
         histText := Trim(FileRead(historyFile, "UTF-8"), "`n`r")

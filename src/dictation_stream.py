@@ -13,10 +13,12 @@ import threading
 import queue
 import logging
 
-# Log startup/runtime failures next to the script. Without this, a swallowed
+# Log startup/runtime failures in the data directory. Without this, a swallowed
 # exception (e.g. an invalid settings combo) just makes the recorder vanish
 # silently, which is very hard to diagnose.
-LOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dictation_error.log")
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+os.makedirs(os.path.join(PROJECT_ROOT, "data"), exist_ok=True)
+LOG_PATH = os.path.join(PROJECT_ROOT, "data", "dictation_error.log")
 logging.basicConfig(
     filename=LOG_PATH,
     level=logging.INFO,
@@ -219,7 +221,7 @@ def main():
     gmm_threshold = None
     if args.voice_filter == "1":
         import pickle
-        model_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "voice_profile.pkl")
+        model_path = os.path.join(PROJECT_ROOT, "data", "voice_profile.pkl")
         if os.path.exists(model_path):
             try:
                 with open(model_path, "rb") as f:
@@ -232,7 +234,7 @@ def main():
 
     offline_recognizer = None
     if args.offline_mode == "1":
-        model_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "shenava-rizeh")
+        model_dir = os.path.join(PROJECT_ROOT, "models", "shenava-rizeh")
         try:
             offline_recognizer = init_sherpa_recognizer(model_dir)
             logging.info("Offline Sherpa-ONNX model loaded successfully.")

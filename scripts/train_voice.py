@@ -87,7 +87,9 @@ scores = gmm.score_samples(features)
 # Use a much more forgiving margin (15.0) because test phrases will have different phonemes
 threshold = np.percentile(scores, 1) - 15.0
 
-model_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "voice_profile.pkl")
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+os.makedirs(os.path.join(PROJECT_ROOT, "data"), exist_ok=True)
+model_path = os.path.join(PROJECT_ROOT, "data", "voice_profile.pkl")
 with open(model_path, "wb") as f:
     pickle.dump({"gmm": gmm, "threshold": threshold}, f)
 

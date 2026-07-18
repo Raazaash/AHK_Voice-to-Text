@@ -24,7 +24,8 @@ except ImportError:
     print("خطا: کتابخانه‌های مورد نیاز نصب نیستند.")
     sys.exit(1)
 
-model_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "voice_profile.pkl")
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+model_path = os.path.join(PROJECT_ROOT, "data", "voice_profile.pkl")
 if not os.path.exists(model_path):
     print("خطا: پروفایل صوتی پیدا نشد. لطفاً ابتدا صدای خود را آموزش دهید.")
     sys.exit(1)
