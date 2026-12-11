@@ -12,6 +12,10 @@ import audioop
 import threading
 import queue
 import logging
+import base64
+import json
+import urllib.request
+import urllib.error
 
 # Log startup/runtime failures in the data directory. Without this, a swallowed
 # exception (e.g. an invalid settings combo) just makes the recorder vanish
@@ -25,11 +29,89 @@ logging.basicConfig(
     format="%(asctime)s  %(levelname)s  %(message)s",
 )
 
+# Load configuration from .env if available
+try:
+    from dotenv import load_dotenv
+    env_file = os.path.join(PROJECT_ROOT, ".env")
+    if os.path.exists(env_file):
+        load_dotenv(env_file, override=True)
+except ImportError:
+    pass
+
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_CUSTOM_ENDPOINT = os.getenv("GEMINI_CUSTOM_ENDPOINT", "").strip()
+GEMINI_TRANSCRIBE_MODEL = os.getenv("GEMINI_TRANSCRIBE_MODEL", "gemini-3.5-transcribe").strip()
+try:
+    HTTP_REQUEST_TIMEOUT = float(os.getenv("HTTP_REQUEST_TIMEOUT_SECONDS", "30"))
+except ValueError:
+    HTTP_REQUEST_TIMEOUT = 30.0
+
 try:
     import speech_recognition as sr
 except ImportError:
     logging.error("speech_recognition is not installed")
     sys.exit(1)
+
+
+def transcribe_gemini(audio_data, language="fa-IR"):
+    """
+    Transcribes audio using Google Gemini Multimodal / Transcribe API.
+    Uses Interactions API schema (POST /v1beta/interactions).
+    """
+    if not GEMINI_API_KEY:
+        return None
+
+    base_endpoint = (GEMINI_CUSTOM_ENDPOINT or "https://generativelanguage.googleapis.com").rstrip("/")
+    url = f"{base_endpoint}/v1beta/interactions"
+
+    wav_bytes = audio_data.get_wav_data(convert_rate=16000, convert_width=2)
+    wav_b64 = base64.b64encode(wav_bytes).decode("utf-8")
+
+    models_to_try = [GEMINI_TRANSCRIBE_MODEL]
+    if "gemini-3.8-flash" not in models_to_try:
+        models_to_try.append("gemini-3.8-flash")
+
+    lang_instruction = f"Transcribe the spoken audio verbatim in {language}. Return only the exact transcribed speech. If there is no discernible speech or only background noise/silence, return an empty response."
+
+    for model_name in models_to_try:
+        payload = {
+            "model": model_name,
+            "store": False,
+            "input": [
+                {"type": "text", "text": lang_instruction},
+                {"type": "audio", "data": wav_b64, "mime_type": "audio/wav"}
+            ]
+        }
+        data_bytes = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=data_bytes,
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": GEMINI_API_KEY
+            }
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=HTTP_REQUEST_TIMEOUT) as resp:
+                res = json.loads(resp.read().decode("utf-8"))
+                for step in res.get("steps", []):
+                    if step.get("type") == "model_output":
+                        for content in step.get("content", []):
+                            if content.get("type") == "text":
+                                return content.get("text", "").strip()
+                return ""
+        except urllib.error.HTTPError as e:
+            err_body = ""
+            try:
+                err_body = e.read().decode("utf-8")
+            except Exception:
+                pass
+            logging.warning(f"Gemini API request failed for {model_name} (HTTP {e.code}): {err_body}")
+        except Exception as e:
+            logging.warning(f"Gemini transcription error with {model_name}: {e}")
+
+    return None
+
 
 
 _last_status = None
@@ -278,7 +360,16 @@ def main():
                     except Exception as e:
                         logging.error(f"Failed to apply ITN: {e}")
                 else:
-                    text = recognizer.recognize_google(audio, language=args.lang)
+                    text = None
+                    if GEMINI_API_KEY:
+                        try:
+                            text = transcribe_gemini(audio, language=args.lang)
+                        except Exception as e:
+                            logging.error(f"Gemini transcription failed: {e}")
+
+                    # Fallback to standard Google Speech Recognition if Gemini didn't yield text
+                    if text is None:
+                        text = recognizer.recognize_google(audio, language=args.lang)
                     
                 if text:
                     with open(args.output, "a", encoding="utf-8") as f:

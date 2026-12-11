@@ -4,3 +4,4 @@ numpy
 scikit-learn
 python_speech_features
 pyaudio
+python-dotenv

@@ -72,7 +72,16 @@ pip install -r requirements.txt
 
 *Note: `pyaudio` may require C++ build tools on Windows. If installation fails, download the precompiled `.whl` file from unofficial sources or install using `pip install pipwin` then `pipwin install pyaudio`.*
 
-### 2. (Optional) Set up Offline Mode
+### 2. Configure Google Cloud / Gemini API (.env)
+Place a `.env` file in the project root containing your Google Cloud / Gemini credentials:
+```env
+GEMINI_API_KEY=your_api_key_here
+GEMINI_TRANSCRIBE_MODEL=gemini-3.5-transcribe
+GEMINI_CUSTOM_ENDPOINT=
+```
+When configured, the application uses Google's modern Gemini Interactions API for fast, resilient transcription with automatic fallback to standard speech recognition.
+
+### 3. (Optional) Set up Offline Mode
 To run fully local, offline dictation for Persian:
 1.  Go to the [Reza2kn/Shenava-Rizeh-v1.0-sherpa-onnx](https://huggingface.co/Reza2kn/Shenava-Rizeh-v1.0-sherpa-onnx/tree/main) Hugging Face repository.
 2.  Download `model.onnx`, `tokens.txt`, and `persian_itn.py`.
