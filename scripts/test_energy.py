@@ -4,12 +4,24 @@ Listens for ~3 seconds and reports min/avg/max energy levels.
 Output is one line:  min:<N>|avg:<N>|max:<N>|ambient:<N>
 """
 import sys
+if sys.stdout is not None: sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 import time
 import warnings
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 
-import audioop
+def _rms_16bit(buf):
+    if not buf:
+        return 0
+    usable = (len(buf) // 2) * 2
+    if usable <= 0:
+        return 0
+    import array, math
+    samples = array.array("h")
+    samples.frombytes(memoryview(buf)[:usable])
+    if not samples:
+        return 0
+    return int(math.sqrt(sum(x * x for x in samples) / len(samples)))
 
 try:
     import pyaudio
@@ -38,7 +50,7 @@ ambient_readings = []
 cal_end = time.time() + 0.5
 while time.time() < cal_end:
     data = stream.read(CHUNK, exception_on_overflow=False)
-    ambient_readings.append(audioop.rms(data, 2))
+    ambient_readings.append(_rms_16bit(data))
 ambient = int(sum(ambient_readings) / len(ambient_readings)) if ambient_readings else 0
 
 # 3 s main sampling
@@ -46,7 +58,7 @@ readings = []
 end = time.time() + DURATION
 while time.time() < end:
     data = stream.read(CHUNK, exception_on_overflow=False)
-    readings.append(audioop.rms(data, 2))
+    readings.append(_rms_16bit(data))
 
 stream.stop_stream()
 stream.close()

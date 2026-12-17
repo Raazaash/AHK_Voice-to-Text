@@ -1,15 +1,30 @@
 [General]
-; Language code for online mode (Google Speech Recognition). E.g., fa-IR, en-US.
+; Language code for online mode (e.g., fa-IR, en-US).
 Language=fa-IR
 
-; Timeout in seconds for listening to a phrase.
-Timeout=20
+; Mode of operation: 0 for Online (Gemini), 1 for Offline (Sherpa-ONNX local model).
+OfflineMode=0
 
-; Maximum duration in seconds for a single phrase.
-PhraseLimit=10
+; Smart cleanup mode: 1 cleans fillers/self-corrections, 0 verbatim.
+SmartMode=1
+
+; Minimal floating HUD pill in bottom-right corner (1 to show, 0 to hide).
+ShowHud=1
+
+; Method to insert text: "paste" (via clipboard) or "type" (simulated keystrokes).
+InsertMode=paste
+
+; Timeout in seconds if no speech starts right after pressing Alt+Q (0 to disable).
+Timeout=8
+
+; Idle timeout in seconds during dictation before auto-stop (0 to disable).
+IdleTimeout=0
+
+; Maximum duration in seconds for a single phrase before sending.
+PhraseLimit=30
 
 ; Silence duration threshold in seconds to detect the end of a phrase.
-PauseThreshold=0.8
+PauseThreshold=1.5
 
 ; Minimum energy level (volume) required to detect speech.
 EnergyLevel=200
@@ -20,21 +35,12 @@ DynamicEnergy=0
 ; Size of the audio buffer in seconds.
 Buffer=1.0
 
-; Exclude specific browsers from typing/pasting (1 to exclude, 0 to allow).
-ExcludeChrome=1
+; Enable voice filter using GMM speaker identification (0 to disable, 1 to enable).
+VoiceFilter=0
+
+; Exclude specific browsers from Alt+Q hotkey (1 to exclude, 0 to allow).
+ExcludeChrome=0
 ExcludeEdge=0
 ExcludeFirefox=0
 ExcludeBrave=0
 ExcludeOpera=0
-
-; Method to insert text: "paste" (via clipboard) or "type" (simulated keystrokes).
-InsertMode=paste
-
-; Enable voice filter using GMM speaker identification (0 to disable, 1 to enable).
-VoiceFilter=1
-
-; Idle timeout in seconds before closing the streaming process if no speech is detected.
-IdleTimeout=10
-
-; Mode of operation: 0 for Online (Google Speech API), 1 for Offline (Sherpa-ONNX local model).
-OfflineMode=0
